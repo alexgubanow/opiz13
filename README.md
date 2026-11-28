@@ -13,7 +13,7 @@ extension PCB, and a Linux kernel driver for that board.
 | Path | Contents |
 |------|----------|
 | `driver/` | Linux kernel module for the face board, plus build files |
-| `pcb/` | Face board: schematic, Gerbers, BOM, pick-and-place, EasyEDA source *(TODO)* |
+| `pcb/` | Face board: schematic PDF, Gerbers, EasyEDA Pro source |
 | `case/stl/` | Ready-to-print case parts |
 | `case/cad/` | Editable case sources: STEP (any CAD) and Fusion 360 `.f3d` |
 | `docs/` | Photos and assembly notes |
@@ -33,8 +33,29 @@ Hardware: TODO (door hinges/pins, screws, magnets).
 
 ## Face board
 
-Connects to the Orange Pi Zero 2 GPIO header. These signals are used by the driver
-(`driver/src/gpio.h`):
+Designed in EasyEDA Pro. Files in `pcb/`:
+
+| File | Use |
+|------|-----|
+| `schematic_OPIzero2_z_1.pdf` | Schematic, readable on GitHub |
+| `gerber_OPIzero2_z_1.zip` | Gerbers + drill files, upload as-is to JLCPCB or similar |
+| `opiz13_faceboard.epro` | EasyEDA Pro project (open with File → Open → EasyEDA Pro project) |
+
+What's on it (from the schematic):
+
+- **Status LEDs:** 10 × WS2816B-2121 addressable LEDs, one chain on `WS_DI`, labelled
+  WIFI, ZBEE, BT, ETH, E18, CCS811, BMP280, SD, FLASH, RAM.
+- **Power:** JW5026 buck converter 5 V → 3.3 V, enabled by `3V3EN`.
+- **Fans:** two fan outputs switched by AP2302B MOSFETs.
+- **Buzzers:** two.
+- **Expansion via 74HC595:** power/reset control for an Ebyte E18-MS1 Zigbee module (on UART5),
+  a BMP280/BME680 and a CCS811 (CJMCU-811) air sensor (on I2C3).
+- **OLED:** SPI display header.
+- **USB:** two USB ports with USBLC6-2SC6 ESD protection.
+
+TODO: BOM / pick-and-place CSV, assembly notes, which OLED and fans are used.
+
+The driver uses these signals (`driver/src/gpio.h`):
 
 | Signal | SoC pin | Function |
 |--------|---------|----------|
