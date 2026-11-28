@@ -6,7 +6,14 @@ extension PCB, and a Linux kernel driver for that board.
 
 > **Status:** work in progress. Sections marked TODO are being filled in.
 
-<!-- TODO: hero photo, doors open — docs/opiz13.jpg -->
+<p align="center">
+  <img src="docs/opiz13_open_stack.jpg" width="420" alt="Two OPiZ13 units with doors open, showing the face board">
+  <img src="docs/opiz13_closed.jpg" width="420" alt="OPiZ13 with doors closed">
+</p>
+
+The face board is laid out like a mainframe service panel: MEMORY, BMP280, CCS811, COOLING,
+E18-MS1 (Zigbee), WIRED, WIRELESS, PWR UNIT and EXP UNIT sections, each with its own
+status LEDs, plus an SPI OLED and two USB ports behind the doors.
 
 ## Repository layout
 
