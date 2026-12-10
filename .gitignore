@@ -12,3 +12,6 @@ out/
 modules.order
 Module.symvers
 .tmp_versions/
+
+# U-Boot script snippets
+!bringup/boot/*.cmd
