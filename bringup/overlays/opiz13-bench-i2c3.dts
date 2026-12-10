@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * OPiZ13 bench overlay: I2C3 (BMP280, CCS811).
+ *
+ * Install on Armbian:  sudo armbian-add-overlay opiz13-bench-i2c3.dts
+ * then reboot. Expect an I2C3 bus (check with i2cdetect -l).
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "allwinner,sun50i-h616";
+};
+
+&pio {
+	opiz13_i2c3_pins: opiz13-i2c3-pins {
+		pins = "PH4", "PH5";
+		function = "i2c3";
+	};
+};
+
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&opiz13_i2c3_pins>;
+	status = "okay";
+};

@@ -5,7 +5,7 @@
 // Talks straight to the kernel: the GPIO character device v2 uAPI
 // (linux/gpio.h), spidev (linux/spi/spidev.h) and i2c-dev (linux/i2c-dev.h).
 // No libraries. Needs overlays/opiz13-bench-spi1.dts (and, for `sensors`,
-// overlays/opiz13-bench-i2c3-uart5.dts) loaded. Run as root.
+// overlays/opiz13-bench-i2c3.dts) loaded. Run as root.
 //
 // Every command except `info` ends by switching the board off: LEDs dark,
 // 595 outputs cleared, OLED off, fans and buzzers off, 3V3 rail off. Ctrl-C
@@ -254,7 +254,7 @@ std::string i2c3_path() {
         if (!ec && dev.find(I2C3_NODE) != std::string::npos)
             return "/dev/" + e.path().filename().string();
     }
-    throw std::runtime_error("I2C3 not found; is opiz13-bench-i2c3-uart5.dts loaded?");
+    throw std::runtime_error("I2C3 not found; is opiz13-bench-i2c3.dts loaded?");
 }
 
 class I2c {

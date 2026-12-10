@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * OPiZ13 bench overlay: UART5 (E18-MS1 Zigbee).
+ *
+ * WARNING: with UART5 on, TX (PH2, header 8) idles high from the Orange Pi's
+ * own 3.3 V. It feeds the E18's RX pin, so an E18 that is switched off (or the
+ * whole face board 3V3 rail, through Q1's body diode) gets back-powered.
+ * Load this only for the E18 test, and remove it afterwards:
+ *
+ *   sudo armbian-add-overlay opiz13-bench-uart5.dts && sudo reboot
+ *   ... test ...
+ *   remove opiz13-bench-uart5 from user_overlays in /boot/armbianEnv.txt, reboot
+ *
+ * The real driver will keep these pins unconfigured while the E18 is off.
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "allwinner,sun50i-h616";
+};
+
+&pio {
+	opiz13_uart5_pins: opiz13-uart5-pins {
+		pins = "PH2", "PH3";
+		function = "uart5";
+	};
+};
+
+&uart5 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&opiz13_uart5_pins>;
+	status = "okay";
+};
