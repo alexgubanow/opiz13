@@ -1,0 +1,59 @@
+# Bench bring-up
+
+Userspace tests for the face board after the bodges, before any driver exists.
+Run them on the Orange Pi itself.
+
+## Setup
+
+1. Flash Armbian Debian 13 (trixie) Minimal for the Orange Pi Zero 2, boot on Ethernet, SSH in.
+2. Install the tools:
+
+   ```sh
+   sudo apt update
+   sudo apt install python3-libgpiod python3-spidev gpiod i2c-tools picocom
+   ```
+
+3. Install the overlays and reboot:
+
+   ```sh
+   sudo armbian-add-overlay overlays/opiz13-bench-spi1.dts
+   sudo armbian-add-overlay overlays/opiz13-bench-i2c3-uart5.dts   # optional, for the modules
+   sudo reboot
+   ```
+
+4. Check: `ls /dev/spidev*` should show an `N.0` and `N.1` pair, and
+   `sudo python3 bench.py info` should find both the gpiochip and the SPI bus.
+
+The SPI1 overlay leaves MISO (PH8) out of SPI so the button can use it, and puts the
+595 + LED chain on CS1, which isn't routed to any pin: `bench.py` drives MR# (PC6) and
+the latch (PC15) itself.
+
+## Tests
+
+Run each with `sudo python3 bench.py <command>`.
+
+| # | Command | Pass when |
+| --- | --- | --- |
+| 1 | (meter) | 595 pin 16 at 5 V, pin 2 off its pad, pins 9 and 10 low after boot |
+| 2 | `modules` | each step lights only the named module power LED |
+| 3 | `leds walk`, then `leds rainbow` | one LED at a time, in order WIFI → RAM; then a rainbow |
+| 3a | `scope` | at 595 pin 9: 5 V pulses, short for 0 and about twice as long for 1 |
+| 4 | `gate` | LEDs stay blue and steady through 5 s of OLED and 595 traffic |
+| 5 | `e18 cycle` | E18 power LED goes off then on; module answers on UART5 |
+| 6 | `button` | one rising and one falling edge per press, or a short burst if it bounces |
+| 7 | `buzz 1`, `buzz 2` | tells active from passive (the script says which sound means what) |
+| 8 | `fan 1`, `fan 2` | fan and its indicator LED run for 3 s |
+
+If the colours come out swapped, try `--order RGB` (or another order) and note which one
+the WS2816B uses. `--speed` changes the SPI clock if the timing needs adjusting:
+the controller may round 3.2 MHz down, so check the real bit period on the scope.
+
+After `modules` or `e18`, `i2cdetect -y 3` (with the second overlay) should show the
+BMP280 at 0x76/0x77 and the CCS811 at 0x5a/0x5b while their power is on.
+
+## Known gaps
+
+- The 595 latch (PC15) floats whenever no program holds it. A stray rising edge would
+  latch the cleared shift register and switch all modules off. Fine for the bench; the
+  real overlay will hold it low.
+- When the script exits it releases the 3V3 rail line, so the rail may drop.
