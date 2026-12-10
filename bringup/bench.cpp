@@ -810,7 +810,7 @@ void cmd_sensors(const Options& o, int count) {
 
 void usage() {
     std::cout <<
-        "usage: opiz13-bench [OPTIONS] COMMAND [ARGS]\n"
+        "usage: opiz13-bench COMMAND [ARGS] [OPTIONS]\n"
         "\n"
         "  info                     detected gpiochip, spidev bus and I2C3\n"
         "  rail on|off              switch the 3V3 rail\n"
@@ -835,14 +835,25 @@ void usage() {
         "  --keep                   don't switch everything off at the end\n";
 }
 
-int run(std::vector<std::string> args) {
+int run(std::vector<std::string> argv) {
     Options o;
-    while (!args.empty() && args.front().rfind("--", 0) == 0) {
-        const auto key = args.front();
-        args.erase(args.begin());
-        if (key == "--keep") { o.keep = true; continue; }
-        if (key == "--sh1106") { o.oled_col_offset = 2; continue; }
-        if (args.empty()) { usage(); return 2; }
+    // Options may come before or after the command.
+    std::vector<std::string> args;
+    for (size_t i = 0; i < argv.size(); ++i) {
+        const auto& a = argv[i];
+        if (a.rfind("--", 0) != 0) { args.push_back(a); continue; }
+        if (a == "--keep") { o.keep = true; continue; }
+        if (a == "--sh1106") { o.oled_col_offset = 2; continue; }
+        if (i + 1 >= argv.size()) { usage(); return 2; }
+        const auto& val = argv[++i];
+        if (a == "--speed") o.speed = static_cast<uint32_t>(std::stoul(val, nullptr, 0));
+        else if (a == "--order") o.order = val;
+        else if (a == "--level") o.level = static_cast<uint16_t>(std::stoul(val, nullptr, 0));
+        else if (a == "--oled-mode") o.oled_mode = static_cast<uint8_t>(std::stoul(val));
+        else if (a == "--oled-hz") o.oled_hz = static_cast<uint32_t>(std::stoul(val, nullptr, 0));
+        else { usage(); return 2; }
+    }
+    if (args.empty()) { usage(); return 2; }
         const auto val = args.front();
         args.erase(args.begin());
         if (key == "--speed") o.speed = static_cast<uint32_t>(std::stoul(val, nullptr, 0));
