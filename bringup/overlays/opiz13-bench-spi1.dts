@@ -4,9 +4,9 @@
  *
  * - SPI1 gets CLK (PH6), MOSI (PH7) and native CS0 (PH9) only.
  *   MISO (PH8) is left as a plain GPIO for the button bodge.
- * - spidev on CS0: the OLED (bench.py sends it only NOP commands).
+ * - spidev on CS0: the OLED (opiz13-bench sends it only NOP commands).
  * - spidev on CS1: the 595 + LED chain. Native CS1 is not routed to any
- *   pin, so this device has no real chip select. bench.py drives MR#
+ *   pin, so this device has no real chip select. opiz13-bench drives MR#
  *   (PC6, header pin 11) and the latch (PC15) itself as plain GPIOs.
  *
  * Install on Armbian:  sudo armbian-add-overlay opiz13-bench-spi1.dts
