@@ -324,9 +324,11 @@ struct Options {
     std::string order = "GRB";
     uint16_t level = 0x0800;
     bool keep = false;
-    int oled_col_offset = 0;   // 2 for an SH1106 controller
+    // Verified on the board: the 1.3" OLED is an SH1106 (2-column offset).
+    // It works in SPI mode 0 at 8 MHz and in mode 3 at 1 MHz.
+    int oled_col_offset = 2;
     uint32_t oled_hz = 8'000'000;
-    uint8_t oled_mode = 0;     // SPI mode 0 or 3
+    uint8_t oled_mode = 0;
 };
 
 // 4 SPI bits per LED bit: 1000 for 0, 1100 for 1. One byte carries two LED bits.
@@ -368,7 +370,7 @@ std::vector<Rgb> pattern(const std::string& name, uint16_t l) {
     return std::vector<Rgb>(10, it->second);
 }
 
-// --- OLED (SSD1306 128x64, page addressing so SH1106 works too) ------------
+// --- OLED (SH1106 on this board; page addressing also suits SSD1306) -------
 
 using Fb = std::array<uint8_t, 128 * 8>;   // 8 pages of 128 columns, LSB = top row
 
@@ -439,7 +441,7 @@ void shutdown_all(const Options& o) {
             Spi panel(PANEL_CS, o.speed);
             send_leds(g, panel, pattern("off", 0), o.order);
             write_595(g, panel, 0);
-            Spi oled(OLED_CS, 8'000'000);
+            Spi oled(OLED_CS, o.oled_hz, o.oled_mode);
             oled.write({0xAE});   // display off
         } catch (const std::exception& e) {
             std::cerr << "clean-up: SPI part skipped (" << e.what() << ")\n";
@@ -639,12 +641,12 @@ void cmd_scope(const Options& o) {
 
 void cmd_gate(const Options& o) {
     Spi panel(PANEL_CS, o.speed);
-    Spi oled(OLED_CS, 8'000'000);
+    Spi oled(OLED_CS, o.oled_hz, o.oled_mode);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false},
                              {OLED_DC, false}, {OLED_RST, true}});
     send_leds(g, panel, pattern("blue", o.level), o.order);
     const uint8_t state = load_595();
-    const std::vector<uint8_t> nops(256, 0xE3);   // SSD1306 NOP command, DC low
+    const std::vector<uint8_t> nops(256, 0xE3);   // NOP command (SSD1306 and SH1106), DC low
     std::cout << "LEDs set to blue. Hammering SPI1 for 5 s: OLED NOPs + 595 rewrites.\n";
     const auto end = std::chrono::steady_clock::now() + 5s;
     int n = 0;
@@ -674,7 +676,7 @@ void cmd_oled(const Options& o) {
     Fb fb{};
     fb.fill(0xFF);
     d.show(fb);
-    wait_enter("All pixels on. A dark band at the left or right edge = SH1106, retry with --sh1106. Enter... ");
+    wait_enter("All pixels on. A 2-pixel band at one edge = wrong controller, try --ssd1306. Enter... ");
 
     fb.fill(0x00);
     for (int x = 0; x < 128; ++x) { Oled::pixel(fb, x, 0); Oled::pixel(fb, x, 63); }
@@ -698,6 +700,35 @@ void cmd_oled(const Options& o) {
     }
     d.cmd({0x81, 0xCF});
     wait_enter("Contrast swept dark to bright. Enter to finish... ");
+}
+
+// Full-screen redraws as fast as possible for `seconds`, alternating a moving
+// bar pattern so any corruption is visible. Prints frames per second.
+void cmd_oledfps(const Options& o, int seconds) {
+    auto g = Lines::outputs({{RAIL_3V3, true}, {OLED_DC, false}, {OLED_RST, true}});
+    std::this_thread::sleep_for(50ms);
+    std::printf("OLED on /dev/spidev%d.%d, SPI mode %u, requested %u Hz\n",
+                spi_bus(), OLED_CS, unsigned(o.oled_mode), o.oled_hz);
+    Oled d(g, o.oled_col_offset, o.oled_hz, o.oled_mode);
+    d.init();
+    Fb fb{};
+    int frames = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto end = t0 + std::chrono::seconds(seconds);
+    while (!g_stop && std::chrono::steady_clock::now() < end) {
+        fb.fill(0x00);
+        const int x0 = frames % 128;
+        for (int x = x0; x < x0 + 16; ++x)
+            for (int y = 0; y < 64; ++y) Oled::pixel(fb, x % 128, y);
+        for (int x = 0; x < 128; ++x) { Oled::pixel(fb, x, 0); Oled::pixel(fb, x, 63); }
+        d.show(fb);
+        ++frames;
+    }
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("%d frames in %.2f s = %.1f fps. The bar should sweep cleanly with the\n"
+                "top and bottom lines solid; tearing or junk = clock too high.\n",
+                frames, secs, frames / secs);
+    wait_enter("Enter to finish... ");
 }
 
 void cmd_button(int seconds) {
@@ -826,6 +857,7 @@ void usage() {
         "  scope                    repeat a frame until Ctrl-C, scope on Q7S\n"
         "  gate                     check SPI traffic can't reach the LEDs\n"
         "  oled                     OLED test patterns, inversion and contrast\n"
+        "  oledfps [SECONDS]        full-screen redraw rate at --oled-hz (default 5 s)\n"
         "  sensors [COUNT]          power the modules, read BMP280 + CCS811 (default 10 s)\n"
         "  button [SECONDS]         watch PH8 edges (default 20 s)\n"
         "  buzz 1|2                 tell active from passive buzzers\n"
@@ -835,7 +867,7 @@ void usage() {
         "  --speed HZ               SPI clock for the panel device (default 3200000)\n"
         "  --order ORDER            LED channel order (default GRB)\n"
         "  --level N                16-bit LED brightness per channel (default 0x0800)\n"
-        "  --sh1106                 OLED is an SH1106 (2-column offset)\n"
+        "  --ssd1306                OLED is an SSD1306 (no column offset; default SH1106)\n"
         "  --oled-mode 0|3          SPI mode for the OLED (default 0)\n"
         "  --oled-hz HZ             SPI clock for the OLED (default 8000000)\n"
         "  --keep                   don't switch everything off at the end\n";
@@ -850,6 +882,7 @@ int run(std::vector<std::string> argv) {
         if (a.rfind("--", 0) != 0) { args.push_back(a); continue; }
         if (a == "--keep") { o.keep = true; continue; }
         if (a == "--sh1106") { o.oled_col_offset = 2; continue; }
+        if (a == "--ssd1306") { o.oled_col_offset = 0; continue; }
         if (i + 1 >= argv.size()) { usage(); return 2; }
         const auto& val = argv[++i];
         if (a == "--speed") o.speed = static_cast<uint32_t>(std::stoul(val, nullptr, 0));
@@ -876,6 +909,7 @@ int run(std::vector<std::string> argv) {
         else if (cmd == "scope") cmd_scope(o);
         else if (cmd == "gate") cmd_gate(o);
         else if (cmd == "oled") cmd_oled(o);
+        else if (cmd == "oledfps") cmd_oledfps(o, std::stoi(arg(1, "5")));
         else if (cmd == "sensors") cmd_sensors(o, std::stoi(arg(1, "10")));
         else if (cmd == "button") cmd_button(std::stoi(arg(1, "20")));
         else if (cmd == "buzz") cmd_buzz(std::stoi(arg(1, "1")));
