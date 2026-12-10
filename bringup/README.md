@@ -10,7 +10,7 @@ Run them on the Orange Pi itself.
 
    ```sh
    sudo apt update
-   sudo apt install clang lld cmake ninja-build gpiod i2c-tools picocom
+   sudo apt install clang cmake ninja-build gpiod i2c-tools picocom
    ```
 
 3. Install the overlays and reboot:
