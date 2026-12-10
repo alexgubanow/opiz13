@@ -55,7 +55,8 @@ Run each with `sudo ./build/opiz13-bench <command>`.
 | 10 | `sensors` | BMP280 temperature and pressure, CCS811 eCO2/TVOC, CPU temperatures, once a second |
 
 Every command except `info` ends by switching everything off: LEDs dark, 595 cleared
-(modules unpowered), OLED off, fans and buzzers off, 3V3 rail off. Ctrl-C ends a command
+(modules unpowered), OLED display off, fans and buzzers off. The 3V3 rail stays on, see
+below. Ctrl-C ends a command
 early and still does that. Add `--keep` to leave things as they are.
 
 `sensors` needs the second overlay and the `i2c-dev` module: `sudo modprobe i2c-dev`
@@ -76,10 +77,18 @@ BMP280 at 0x76/0x77 and the CCS811 at 0x5a/0x5b while their power is on.
 - After the tool exits the GPIO lines are released. They usually keep their last (off)
   state, but nothing holds them there.
 
+## The 3V3 rail stays on
+
+SPI1 (CS, MOSI), I2C3 (pull-ups) and UART5 (TX) idle high from the Orange Pi's own 3.3 V
+into parts powered from the face board's switched 3V3 rail. With the buck off, that
+back-powers the rail to a half-on state through the parts' input diodes and the module
+switches' body diodes. So the rail is switched on at boot and left on; devices are
+switched off one by one instead.
+
 ## Pins low from boot
 
 The boot ROM and U-Boot leave some PC-bank pins in odd states (fan 1 runs from power-on
-until the first test). `boot/pins-low.cmd` drives every face board control line low from
+until the first test). `boot/pins-low.cmd` drives every face board control line low (and the 3V3 rail on) from
 U-Boot's boot script, about a second after power-on:
 
 ```sh
