@@ -10,7 +10,7 @@ Run them on the Orange Pi itself.
 
    ```sh
    sudo apt update
-   sudo apt install build-essential cmake ninja-build gpiod i2c-tools picocom
+   sudo apt install clang lld cmake ninja-build gpiod i2c-tools picocom
    ```
 
 3. Install the overlays and reboot:
@@ -21,11 +21,11 @@ Run them on the Orange Pi itself.
    sudo reboot
    ```
 
-4. Build the tool (C++20, no libraries: it uses the kernel's GPIO v2 and spidev
+4. Build the tool with Clang (C++20, no libraries: it uses the kernel's GPIO v2 and spidev
    interfaces directly):
 
    ```sh
-   cmake -S . -B build -G Ninja && cmake --build build
+   cmake --preset default && cmake --build --preset default
    ```
 
 5. Check: `ls /dev/spidev*` should show an `N.0` and `N.1` pair, and
