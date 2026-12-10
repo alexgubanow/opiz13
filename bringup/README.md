@@ -106,9 +106,12 @@ LED (via U4) belongs on TX: lift U4 pin 2 off UART5_RX and wire it to UART5_TX, 
 LED idles dark and blinks on every byte sent. On RX it stays lit whenever nothing drives
 the line.
 
-Open issue: TX idles high from the Orange Pi's own 3.3 V and feeds the E18's RX pin, so a
-switched-off E18 runs from it (and Q1's body diode can pass it on to the face board 3V3
-rail). That needs isolation on the E18 side; not fixed yet.
+TX idles high from the Orange Pi's own 3.3 V and feeds the E18's RX pin, so a
+switched-off E18 runs from it (and Q1's body diode passes it on to the face board 3V3
+rail). Fix: a SN74LVC1G08 (partial power-down / Ioff, 5.5 V-tolerant inputs) powered
+from 3V3_E18 in the TX line to the E18: cut the trace after the CN8/U4 tap, A = UART5_TX,
+B = VCC, Y = E18 RX, 100 nF on VCC. Unpowered, the gate blocks both ways; powered, it
+passes TX straight through.
 
 ## Fan 1 always on
 
