@@ -25,12 +25,6 @@
 	opiz13_uart5_pins: opiz13-uart5-pins {
 		pins = "PH2", "PH3";
 		function = "uart5";
-		/*
-		 * Pull-up for RX (PH3): with the E18 off its TX doesn't drive the
-		 * line, it floats low and U4 (inverting buffer) keeps the UART
-		 * activity LED lit. Idle-high RX = LED dark until data arrives.
-		 */
-		bias-pull-up;
 	};
 };
 
