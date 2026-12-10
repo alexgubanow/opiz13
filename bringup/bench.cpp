@@ -212,11 +212,11 @@ int spi_bus() {
 
 class Spi {
 public:
-    Spi(int cs, uint32_t speed_hz) : speed_(speed_hz) {
+    Spi(int cs, uint32_t speed_hz, uint8_t spi_mode = 0) : speed_(speed_hz) {
         const auto path = "/dev/spidev" + std::to_string(spi_bus()) + "." + std::to_string(cs);
         fd_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
         if (fd_ < 0) die("open " + path);
-        uint32_t mode = SPI_MODE_0;
+        uint32_t mode = spi_mode == 3 ? SPI_MODE_3 : SPI_MODE_0;
         // CS1 isn't routed to any pin; MR# is the real gate. Ask for no CS if
         // the controller supports it, otherwise the unrouted CS1 is harmless.
         if (cs == 1) {
@@ -319,6 +319,8 @@ struct Options {
     uint16_t level = 0x0800;
     bool keep = false;
     int oled_col_offset = 0;   // 2 for an SH1106 controller
+    uint32_t oled_hz = 8'000'000;
+    uint8_t oled_mode = 0;     // SPI mode 0 or 3
 };
 
 // 4 SPI bits per LED bit: 1000 for 0, 1100 for 1. One byte carries two LED bits.
@@ -366,7 +368,8 @@ using Fb = std::array<uint8_t, 128 * 8>;   // 8 pages of 128 columns, LSB = top 
 
 class Oled {
 public:
-    Oled(Lines& gpio, int col_offset) : g_(gpio), spi_(0, 8'000'000), off_(col_offset) {}
+    Oled(Lines& gpio, int col_offset, uint32_t hz, uint8_t mode)
+        : g_(gpio), spi_(0, hz, mode), off_(col_offset) {}
 
     void cmd(std::vector<uint8_t> c) { g_.set(OLED_DC, false); spi_.write(c); }
 
@@ -651,8 +654,16 @@ void cmd_gate(const Options& o) {
 void cmd_oled(const Options& o) {
     auto g = Lines::outputs({{RAIL_3V3, true}, {OLED_DC, false}, {OLED_RST, true}});
     std::this_thread::sleep_for(50ms);   // let the rail settle
-    Oled d(g, o.oled_col_offset);
+    std::printf("OLED on /dev/spidev%d.0, SPI mode %u, %u Hz, column offset %d\n",
+                spi_bus(), unsigned(o.oled_mode), o.oled_hz, o.oled_col_offset);
+    Oled d(g, o.oled_col_offset, o.oled_hz, o.oled_mode);
     d.init();
+
+    // 0xA5 lights every pixel from the controller itself, ignoring display RAM.
+    // If this stays dark, the problem is power, reset or the SPI link, not drawing.
+    d.cmd({0xA5});
+    wait_enter("Step 0: entire display forced on (0xA5). Anything lit? Enter... ");
+    d.cmd({0xA4});
 
     Fb fb{};
     fb.fill(0xFF);
@@ -819,6 +830,8 @@ void usage() {
         "  --order ORDER            LED channel order (default GRB)\n"
         "  --level N                16-bit LED brightness per channel (default 0x0800)\n"
         "  --sh1106                 OLED is an SH1106 (2-column offset)\n"
+        "  --oled-mode 0|3          SPI mode for the OLED (default 0)\n"
+        "  --oled-hz HZ             SPI clock for the OLED (default 8000000)\n"
         "  --keep                   don't switch everything off at the end\n";
 }
 
@@ -835,6 +848,8 @@ int run(std::vector<std::string> args) {
         if (key == "--speed") o.speed = static_cast<uint32_t>(std::stoul(val, nullptr, 0));
         else if (key == "--order") o.order = val;
         else if (key == "--level") o.level = static_cast<uint16_t>(std::stoul(val, nullptr, 0));
+        else if (key == "--oled-mode") o.oled_mode = static_cast<uint8_t>(std::stoul(val));
+        else if (key == "--oled-hz") o.oled_hz = static_cast<uint32_t>(std::stoul(val, nullptr, 0));
         else { usage(); return 2; }
     }
     if (args.empty()) { usage(); return 2; }
