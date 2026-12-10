@@ -2,12 +2,15 @@
 /*
  * OPiZ13 bench overlay: SPI1 for bring-up tests from userspace.
  *
- * - SPI1 gets CLK (PH6), MOSI (PH7) and native CS0 (PH9) only.
- *   MISO (PH8) is left as a plain GPIO for the button bodge.
+ * - SPI1 gets CLK (PH6) and MOSI (PH7) as SPI pins. MISO (PH8) is left
+ *   as a plain GPIO for the button bodge.
+ * - CS0 (PH9, header 24) is a GPIO chip select (cs-gpios): the SPI core
+ *   holds it high whenever no transfer is running.
  * - spidev on CS0: the OLED (opiz13-bench sends it only NOP commands).
- * - spidev on CS1: the 595 + LED chain. Native CS1 is not routed to any
- *   pin, so this device has no real chip select. opiz13-bench drives MR#
- *   (PC6, header pin 11) and the latch (PC15) itself as plain GPIOs.
+ * - spidev on CS1: the 595 + LED chain. Its cs-gpios entry is empty
+ *   (native CS1, not routed to any pin), so it has no real chip select.
+ *   opiz13-bench drives MR# (PC6, header pin 11) and the latch (PC15)
+ *   itself as plain GPIOs.
  *
  * Install on Armbian:  sudo armbian-add-overlay opiz13-bench-spi1.dts
  * then reboot. Expect /dev/spidevX.0 and /dev/spidevX.1.
@@ -25,16 +28,13 @@
 		pins = "PH6", "PH7";
 		function = "spi1";
 	};
-
-	opiz13_spi1_cs0_pin: opiz13-spi1-cs0-pin {
-		pins = "PH9";
-		function = "spi1";
-	};
 };
 
 &spi1 {
 	pinctrl-names = "default";
-	pinctrl-0 = <&opiz13_spi1_pins>, <&opiz13_spi1_cs0_pin>;
+	pinctrl-0 = <&opiz13_spi1_pins>;
+	/* PH9 = bank 7 (H), pin 9; 0 = flags, polarity comes from spi-cs-high */
+	cs-gpios = <&pio 7 9 0>, <0>;
 	#address-cells = <1>;
 	#size-cells = <0>;
 	status = "okay";
