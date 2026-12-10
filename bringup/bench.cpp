@@ -854,16 +854,6 @@ int run(std::vector<std::string> argv) {
         else { usage(); return 2; }
     }
     if (args.empty()) { usage(); return 2; }
-        const auto val = args.front();
-        args.erase(args.begin());
-        if (key == "--speed") o.speed = static_cast<uint32_t>(std::stoul(val, nullptr, 0));
-        else if (key == "--order") o.order = val;
-        else if (key == "--level") o.level = static_cast<uint16_t>(std::stoul(val, nullptr, 0));
-        else if (key == "--oled-mode") o.oled_mode = static_cast<uint8_t>(std::stoul(val));
-        else if (key == "--oled-hz") o.oled_hz = static_cast<uint32_t>(std::stoul(val, nullptr, 0));
-        else { usage(); return 2; }
-    }
-    if (args.empty()) { usage(); return 2; }
     const auto cmd = args[0];
     auto arg = [&](size_t i, const std::string& def = "") {
         return i < args.size() ? args[i] : def;
