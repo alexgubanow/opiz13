@@ -76,6 +76,27 @@ BMP280 at 0x76/0x77 and the CCS811 at 0x5a/0x5b while their power is on.
 - After the tool exits the GPIO lines are released. They usually keep their last (off)
   state, but nothing holds them there.
 
+## Pins low from boot
+
+The boot ROM and U-Boot leave some PC-bank pins in odd states (fan 1 runs from power-on
+until the first test). `boot/pins-low.cmd` drives every face board control line low from
+U-Boot's boot script, about a second after power-on:
+
+```sh
+sudo cp /boot/boot.cmd /boot/boot.cmd.orig
+cat boot/pins-low.cmd /boot/boot.cmd.orig | sudo tee /boot/boot.cmd >/dev/null
+sudo mkimage -C none -A arm -T script -d /boot/boot.cmd /boot/boot.scr
+sudo reboot
+```
+
+`mkimage` is in the `u-boot-tools` package. Armbian can overwrite `boot.cmd` when its
+board package updates; redo these steps if the fan starts running from boot again. If a
+line fails with "unknown command", this U-Boot was built without the `gpio` command.
+
+Before U-Boot's script runs, the pins belong to the boot ROM; nothing short of a custom
+U-Boot changes that first second. Once the real drivers exist, they claim the pins and set
+them at probe.
+
 ## UART5 and the E18
 
 UART5 is the E18's UART and also a debug UART on CN8, so it stays enabled. Its activity
