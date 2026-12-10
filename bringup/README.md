@@ -52,7 +52,7 @@ Run each with `sudo ./build/opiz13-bench <command>`.
 | 6 | `button` | one rising and one falling edge per press, or a short burst if it bounces |
 | 7 | `buzz 1`, `buzz 2` | tells active from passive (the tool says which sound means what) |
 | 8 | `fan 1 on`, `fan 1 off 10`, same for 2 | fan and its indicator LED follow the gate |
-| 9 | `oled` | step 0 (forced all-on), full white, border + X, checkerboard, inversion, contrast sweep. The panel is an SH1106; works in SPI mode 0 at 8 MHz (default) and mode 3 at 1 MHz |
+| 9 | `oled` | step 0 (forced all-on), full white, border + X, checkerboard, inversion, contrast sweep. The panel is an SH1106 in SPI mode 0; clean up to 38 MHz, tears at 42 MHz, default 32 MHz |
 | 9a | `oledfps --oled-hz N` | find the fastest clock: raise N until the sweeping bar tears, then back off |
 | 10 | `sensors` | BMP280 temperature and pressure, CCS811 eCO2/TVOC, CPU temperatures, once a second |
 

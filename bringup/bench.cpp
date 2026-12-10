@@ -325,9 +325,10 @@ struct Options {
     uint16_t level = 0x0800;
     bool keep = false;
     // Verified on the board: the 1.3" OLED is an SH1106 (2-column offset).
-    // It works in SPI mode 0 at 8 MHz and in mode 3 at 1 MHz.
+    // oledfps in SPI mode 0: clean at 32 and 38 MHz, tearing at 42 MHz.
+    // Default 32 MHz leaves a step of margin.
     int oled_col_offset = 2;
-    uint32_t oled_hz = 8'000'000;
+    uint32_t oled_hz = 32'000'000;
     uint8_t oled_mode = 0;
 };
 
@@ -869,7 +870,7 @@ void usage() {
         "  --level N                16-bit LED brightness per channel (default 0x0800)\n"
         "  --ssd1306                OLED is an SSD1306 (no column offset; default SH1106)\n"
         "  --oled-mode 0|3          SPI mode for the OLED (default 0)\n"
-        "  --oled-hz HZ             SPI clock for the OLED (default 8000000)\n"
+        "  --oled-hz HZ             SPI clock for the OLED (default 32000000)\n"
         "  --keep                   don't switch everything off at the end\n";
 }
 
