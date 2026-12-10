@@ -8,9 +8,7 @@
 // overlays/opiz13-bench-i2c3.dts) loaded. Run as root.
 //
 // Every command except `info` ends by switching the board off: LEDs dark,
-// 595 outputs cleared (modules unpowered), OLED display off, fans and
-// buzzers off. The 3V3 rail stays ON: SPI1, I2C3 and UART5 idle high into
-// parts on that rail and would back-power it to a half-on state. Ctrl-C
+// 595 outputs cleared, OLED off, fans and buzzers off, 3V3 rail off. Ctrl-C
 // ends a command early and still runs that clean-up. --keep skips it.
 
 #include <linux/gpio.h>
@@ -420,12 +418,13 @@ private:
 
 // --- clean-up ----------------------------------------------------------------
 
-// Everything off except the 3V3 rail (see the top of this file).
+// Everything off, in an order that needs the least power on: LEDs and 595
+// (both on 5 V) first, then the OLED (on 3V3), then the rail itself.
 void shutdown_all(const Options& o) {
     if (o.keep) return;
     const std::map<unsigned, bool> all_off = {
-        {RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}, {OLED_DC, false},
-        {FAN1, false}, {FAN2, false}, {BUZZ1, false}, {BUZZ2, false}};
+        {RAIL_3V3, false}, {LED_GATE, false}, {LATCH_595, false}, {OLED_DC, false},
+        {OLED_RST, false}, {FAN1, false}, {FAN2, false}, {BUZZ1, false}, {BUZZ2, false}};
     try {
         auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false},
                                  {OLED_DC, false}, {OLED_RST, true}, {FAN1, false},
@@ -440,7 +439,7 @@ void shutdown_all(const Options& o) {
             std::cerr << "clean-up: SPI part skipped (" << e.what() << ")\n";
         }
         for (auto [line, v] : all_off) g.set(line, v);
-        std::cerr << "clean-up: everything off (3V3 rail stays on).\n";
+        std::cerr << "clean-up: everything off.\n";
     } catch (const std::exception& e) {
         std::cerr << "clean-up failed: " << e.what() << "\n";
     }
@@ -574,9 +573,6 @@ void cmd_info() {
 }
 
 void cmd_rail(bool on) {
-    if (!on)
-        std::cout << "Note: with SPI1/I2C3/UART5 active, their idle-high lines back-power the\n"
-                     "rail, so expect it to float partway up rather than reach 0 V.\n";
     auto g = Lines::outputs({{RAIL_3V3, on}});
     wait_enter(std::string("3V3 rail ") + (on ? "on" : "off") + ". Enter to finish... ");
 }
