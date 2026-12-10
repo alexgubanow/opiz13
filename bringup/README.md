@@ -18,6 +18,7 @@ Run them on the Orange Pi itself.
    ```sh
    sudo armbian-add-overlay overlays/opiz13-bench-spi1.dts
    sudo armbian-add-overlay overlays/opiz13-bench-i2c3.dts    # for `sensors`
+   sudo armbian-add-overlay overlays/opiz13-bench-uart5.dts   # UART5: E18 and the CN8 debug UART
    sudo reboot
    ```
 
@@ -46,7 +47,7 @@ Run each with `sudo ./build/opiz13-bench <command>`.
 | 3 | `leds walk`, then `leds rainbow` | one LED at a time, in order WIFI → RAM; then a rainbow |
 | 3a | `scope` | at 595 pin 9: 5 V pulses, short for 0 and about twice as long for 1 |
 | 4 | `gate` | LEDs stay blue and steady through 5 s of OLED and 595 traffic |
-| 5 | `e18 cycle` | E18 power LED goes off then on; module answers on UART5 (needs `opiz13-bench-uart5.dts`, see below) |
+| 5 | `e18 cycle` | E18 power LED goes off then on; module answers on UART5 |
 | 6 | `button` | one rising and one falling edge per press, or a short burst if it bounces |
 | 7 | `buzz 1`, `buzz 2` | tells active from passive (the tool says which sound means what) |
 | 8 | `fan 1 on`, `fan 1 off 10`, same for 2 | fan and its indicator LED follow the gate |
@@ -75,13 +76,16 @@ BMP280 at 0x76/0x77 and the CCS811 at 0x5a/0x5b while their power is on.
 - After the tool exits the GPIO lines are released. They usually keep their last (off)
   state, but nothing holds them there.
 
-## UART5 back-powers the E18
+## UART5 and the E18
 
-With UART5 enabled, TX (PH2, header 8) idles high from the Orange Pi's own 3.3 V and
-feeds the E18's RX pin. A switched-off E18 then runs from that pin, and Q1's body diode
-can pass it on to the whole face board 3V3 rail. So `opiz13-bench-uart5.dts` is separate:
-load it only for the E18 test and take it out of `user_overlays` in `/boot/armbianEnv.txt`
-afterwards. The real driver will keep PH2/PH3 unconfigured whenever the E18 is off.
+UART5 is the E18's UART and also a debug UART on CN8, so it stays enabled. Its activity
+LED (via U4) belongs on TX: lift U4 pin 2 off UART5_RX and wire it to UART5_TX, and the
+LED idles dark and blinks on every byte sent. On RX it stays lit whenever nothing drives
+the line.
+
+Open issue: TX idles high from the Orange Pi's own 3.3 V and feeds the E18's RX pin, so a
+switched-off E18 runs from it (and Q1's body diode can pass it on to the face board 3V3
+rail). That needs isolation on the E18 side; not fixed yet.
 
 ## Fan 1 always on
 
