@@ -64,6 +64,11 @@ constexpr int Q_CCS811_PWR = 4;
 constexpr std::array<const char*, 10> LED_NAMES = {
     "WIFI", "ZBEE", "BT", "ETH", "E18", "CCS811", "BMP280", "SD", "FLASH", "RAM"};
 constexpr const char* STATE_595 = "/tmp/opiz13-595.state";
+
+// SPI1 chip selects. Header pin 24 (PH9) is CS1: the OLED. CS0 isn't routed;
+// the 595 + LED chain sits there and is gated by MR# instead.
+constexpr int PANEL_CS = 0;
+constexpr int OLED_CS = 1;
 constexpr const char* I2C3_NODE = "5002c00.i2c";   // H616 I2C3 base address
 
 // --- Ctrl-C ------------------------------------------------------------------
@@ -207,7 +212,7 @@ int spi_bus() {
         if (fs::exists("/dev/spidev" + std::to_string(bus) + ".0") &&
             fs::exists("/dev/spidev" + std::to_string(bus) + ".1"))
             return bus;
-    throw std::runtime_error("no /dev/spidevN.0 + N.1 pair; is opiz13-bench-spi1.dts loaded?");
+    throw std::runtime_error("no /dev/spidevN.0 (panel) + N.1 (OLED) pair; is opiz13-bench-spi1.dts loaded?");
 }
 
 class Spi {
@@ -217,9 +222,10 @@ public:
         fd_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
         if (fd_ < 0) die("open " + path);
         uint32_t mode = spi_mode == 3 ? SPI_MODE_3 : SPI_MODE_0;
-        // CS1 isn't routed to any pin; MR# is the real gate. Ask for no CS if
-        // the controller supports it, otherwise the unrouted CS1 is harmless.
-        if (cs == 1) {
+        // CS0 isn't routed to any pin; MR# is the real gate for the panel.
+        // Ask for no CS if the controller supports it; otherwise the
+        // unrouted CS0 is harmless.
+        if (cs == PANEL_CS) {
             uint32_t no_cs = mode | SPI_NO_CS;
             if (::ioctl(fd_, SPI_IOC_WR_MODE32, &no_cs) == 0) mode = no_cs;
         }
@@ -369,7 +375,7 @@ using Fb = std::array<uint8_t, 128 * 8>;   // 8 pages of 128 columns, LSB = top 
 class Oled {
 public:
     Oled(Lines& gpio, int col_offset, uint32_t hz, uint8_t mode)
-        : g_(gpio), spi_(0, hz, mode), off_(col_offset) {}
+        : g_(gpio), spi_(OLED_CS, hz, mode), off_(col_offset) {}
 
     void cmd(std::vector<uint8_t> c) { g_.set(OLED_DC, false); spi_.write(c); }
 
@@ -430,10 +436,10 @@ void shutdown_all(const Options& o) {
                                  {OLED_DC, false}, {OLED_RST, true}, {FAN1, false},
                                  {FAN2, false}, {BUZZ1, false}, {BUZZ2, false}});
         try {
-            Spi panel(1, o.speed);
+            Spi panel(PANEL_CS, o.speed);
             send_leds(g, panel, pattern("off", 0), o.order);
             write_595(g, panel, 0);
-            Spi oled(0, 8'000'000);
+            Spi oled(OLED_CS, 8'000'000);
             oled.write({0xAE});   // display off
         } catch (const std::exception& e) {
             std::cerr << "clean-up: SPI part skipped (" << e.what() << ")\n";
@@ -578,7 +584,7 @@ void cmd_rail(bool on) {
 }
 
 void cmd_595(const Options& o, uint8_t value) {
-    Spi spi(1, o.speed);
+    Spi spi(PANEL_CS, o.speed);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
     write_595(g, spi, value);
     char buf[64];
@@ -587,7 +593,7 @@ void cmd_595(const Options& o, uint8_t value) {
 }
 
 void cmd_modules(const Options& o) {
-    Spi spi(1, o.speed);
+    Spi spi(PANEL_CS, o.speed);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
     const std::pair<int, const char*> steps[] = {
         {Q_E18_PWR, "E18 power LED (LED5)"},
@@ -602,7 +608,7 @@ void cmd_modules(const Options& o) {
 }
 
 void cmd_leds(const Options& o, const std::string& name) {
-    Spi spi(1, o.speed);
+    Spi spi(PANEL_CS, o.speed);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}});
     if (name == "walk") {
         for (size_t i = 0; i < LED_NAMES.size() && !g_stop; ++i) {
@@ -619,7 +625,7 @@ void cmd_leds(const Options& o, const std::string& name) {
 }
 
 void cmd_scope(const Options& o) {
-    Spi spi(1, o.speed);
+    Spi spi(PANEL_CS, o.speed);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}});
     std::vector<Rgb> f(10, Rgb{0, 0, 0});
     f[0] = {o.level, 0, 0};
@@ -632,8 +638,8 @@ void cmd_scope(const Options& o) {
 }
 
 void cmd_gate(const Options& o) {
-    Spi panel(1, o.speed);
-    Spi oled(0, 8'000'000);
+    Spi panel(PANEL_CS, o.speed);
+    Spi oled(OLED_CS, 8'000'000);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false},
                              {OLED_DC, false}, {OLED_RST, true}});
     send_leds(g, panel, pattern("blue", o.level), o.order);
@@ -654,8 +660,8 @@ void cmd_gate(const Options& o) {
 void cmd_oled(const Options& o) {
     auto g = Lines::outputs({{RAIL_3V3, true}, {OLED_DC, false}, {OLED_RST, true}});
     std::this_thread::sleep_for(50ms);   // let the rail settle
-    std::printf("OLED on /dev/spidev%d.0, SPI mode %u, %u Hz, column offset %d\n",
-                spi_bus(), unsigned(o.oled_mode), o.oled_hz, o.oled_col_offset);
+    std::printf("OLED on /dev/spidev%d.%d, SPI mode %u, %u Hz, column offset %d\n",
+                spi_bus(), OLED_CS, unsigned(o.oled_mode), o.oled_hz, o.oled_col_offset);
     Oled d(g, o.oled_col_offset, o.oled_hz, o.oled_mode);
     d.init();
 
@@ -747,7 +753,7 @@ void cmd_fan(int which, bool on, int seconds) {
 }
 
 void cmd_e18(const Options& o, const std::string& action) {
-    Spi spi(1, o.speed);
+    Spi spi(PANEL_CS, o.speed);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
     uint8_t state = load_595();
     if (action == "off" || action == "cycle") {
@@ -765,7 +771,7 @@ void cmd_e18(const Options& o, const std::string& action) {
 }
 
 void cmd_sensors(const Options& o, int count) {
-    Spi spi(1, o.speed);
+    Spi spi(PANEL_CS, o.speed);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
     write_595(g, spi, static_cast<uint8_t>(load_595() | (1u << Q_BMP280_PWR) | (1u << Q_CCS811_PWR)));
     nap(100ms);   // module power-up

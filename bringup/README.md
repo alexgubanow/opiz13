@@ -32,8 +32,9 @@ Run them on the Orange Pi itself.
 5. Check: `ls /dev/spidev*` should show an `N.0` and `N.1` pair, and
    `sudo ./build/opiz13-bench info` should find both the gpiochip and the SPI bus.
 
-The SPI1 overlay leaves MISO (PH8) out of SPI so the button can use it, and puts the
-595 + LED chain on CS1, which isn't routed to any pin: `opiz13-bench` drives MR# (PC6) and
+The SPI1 overlay leaves MISO (PH8) out of SPI so the button can use it. Header pin 24
+(PH9) is SPI1 **CS1**, so the OLED is `/dev/spidevN.1`. The 595 + LED chain is on CS0
+(`/dev/spidevN.0`), which isn't routed to any pin: `opiz13-bench` drives MR# (PC6) and
 the latch (PC15) itself.
 
 ## Tests
