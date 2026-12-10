@@ -49,7 +49,16 @@ Run each with `sudo ./build/opiz13-bench <command>`.
 | 5 | `e18 cycle` | E18 power LED goes off then on; module answers on UART5 |
 | 6 | `button` | one rising and one falling edge per press, or a short burst if it bounces |
 | 7 | `buzz 1`, `buzz 2` | tells active from passive (the tool says which sound means what) |
-| 8 | `fan 1`, `fan 2` | fan and its indicator LED run for 3 s |
+| 8 | `fan 1 on`, `fan 1 off 10`, same for 2 | fan and its indicator LED follow the gate |
+| 9 | `oled` (`--sh1106` if a 2-pixel band shows) | full white, border + X, checkerboard, inversion, contrast sweep |
+| 10 | `sensors` | BMP280 temperature and pressure, CCS811 eCO2/TVOC, CPU temperatures, once a second |
+
+Every command except `info` ends by switching everything off: LEDs dark, 595 cleared
+(modules unpowered), OLED off, fans and buzzers off, 3V3 rail off. Ctrl-C ends a command
+early and still does that. Add `--keep` to leave things as they are.
+
+`sensors` needs the second overlay and the `i2c-dev` module: `sudo modprobe i2c-dev`
+(add `i2c-dev` to `/etc/modules` to keep it).
 
 If the colours come out swapped, try `--order RGB` (or another order) and note which one
 the WS2816B uses. `--speed` changes the SPI clock if the timing needs adjusting:
@@ -63,4 +72,22 @@ BMP280 at 0x76/0x77 and the CCS811 at 0x5a/0x5b while their power is on.
 - The 595 latch (PC15) floats whenever no program holds it. A stray rising edge would
   latch the cleared shift register and switch all modules off. Fine for the bench; the
   real overlay will hold it low.
-- When the tool exits it releases the 3V3 rail line, so the rail may drop.
+- After the tool exits the GPIO lines are released. They usually keep their last (off)
+  state, but nothing holds them there.
+
+## Fan 1 always on
+
+The fan stage is an AP2302B low-side MOSFET, gate on PC5 (header 13) with R6 10k to GND,
+fan on CN12, LED3 + R7 from 5 V to the drain. Narrow it down:
+
+1. `sudo ./build/opiz13-bench --keep fan 1 off 30`, then measure the gate (Q6 gate or
+   header 13) against GND.
+2. Gate near 0 V but the fan still runs: the MOSFET is shorted drain to source, there's a
+   solder bridge on Q6 or CN12, or the fan is plugged across 5 V and GND instead of CN12.
+   Does LED3 light too? Lit means the drain is pulled low, so it's Q6 or a bridge on it.
+   Dark means the fan gets its ground some other way: check the CN12 wiring.
+3. Gate high while the tool holds it low: something else drives PC5. Check
+   `sudo cat /sys/kernel/debug/pinctrl/300b000.pinctrl/pinmux-pins | grep -i 'PC5'`
+   and `sudo gpioinfo gpiochip1 | grep 'line  69'`.
+4. Fan off with the face board unplugged from the header but still on 5 V? Then it's
+   the face board.

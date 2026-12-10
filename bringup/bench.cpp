@@ -3,23 +3,29 @@
 // OPiZ13 face board bench tests, run on the Orange Pi.
 //
 // Talks straight to the kernel: the GPIO character device v2 uAPI
-// (linux/gpio.h) and spidev (linux/spi/spidev.h). No libraries.
-// Needs the overlay overlays/opiz13-bench-spi1.dts loaded. Run as root.
+// (linux/gpio.h), spidev (linux/spi/spidev.h) and i2c-dev (linux/i2c-dev.h).
+// No libraries. Needs overlays/opiz13-bench-spi1.dts (and, for `sensors`,
+// overlays/opiz13-bench-i2c3-uart5.dts) loaded. Run as root.
 //
-// Each command takes the lines it needs, runs, and releases them. When the
-// program exits the 3V3 rail may switch off again; that's expected.
+// Every command except `info` ends by switching the board off: LEDs dark,
+// 595 outputs cleared, OLED off, fans and buzzers off, 3V3 rail off. Ctrl-C
+// ends a command early and still runs that clean-up. --keep skips it.
 
 #include <linux/gpio.h>
+#include <linux/i2c-dev.h>
+#include <linux/i2c.h>
 #include <linux/spi/spidev.h>
 
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -27,6 +33,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -57,31 +64,65 @@ constexpr int Q_CCS811_PWR = 4;
 constexpr std::array<const char*, 10> LED_NAMES = {
     "WIFI", "ZBEE", "BT", "ETH", "E18", "CCS811", "BMP280", "SD", "FLASH", "RAM"};
 constexpr const char* STATE_595 = "/tmp/opiz13-595.state";
+constexpr const char* I2C3_NODE = "5002c00.i2c";   // H616 I2C3 base address
+
+// --- Ctrl-C ------------------------------------------------------------------
+
+volatile sig_atomic_t g_stop = 0;
+
+extern "C" void on_signal(int) { g_stop = 1; }
+
+void install_signals() {
+    struct sigaction sa{};
+    sa.sa_handler = on_signal;   // no SA_RESTART: blocking reads return EINTR
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+}
+
+// Sleeps in small steps so Ctrl-C ends it. Returns false if interrupted.
+bool nap(std::chrono::milliseconds total) {
+    const auto end = std::chrono::steady_clock::now() + total;
+    while (!g_stop) {
+        const auto left = end - std::chrono::steady_clock::now();
+        if (left <= 0ms) return true;
+        std::this_thread::sleep_for(std::min<std::chrono::nanoseconds>(left, 50ms));
+    }
+    return false;
+}
+
+void wait_enter(const std::string& prompt) {
+    if (g_stop) return;
+    std::cout << prompt << std::flush;
+    std::string line;
+    if (!std::getline(std::cin, line)) std::cin.clear();   // EOF or Ctrl-C
+    if (g_stop) std::cout << "\n";
+}
 
 [[noreturn]] void die(const std::string& what) {
     throw std::system_error(errno, std::generic_category(), what);
 }
 
-void wait_enter(const std::string& prompt) {
-    std::cout << prompt << std::flush;
-    std::string line;
-    std::getline(std::cin, line);
-}
-
 // --- GPIO --------------------------------------------------------------------
 
 std::string main_chip() {
+    bool denied = false;
     for (const auto& e : fs::directory_iterator("/dev")) {
         const auto name = e.path().filename().string();
         if (name.rfind("gpiochip", 0) != 0) continue;
         int fd = ::open(e.path().c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) continue;
+        if (fd < 0) {
+            if (errno == EACCES || errno == EPERM) denied = true;
+            continue;
+        }
         gpiochip_info info{};
         bool match = ::ioctl(fd, GPIO_GET_CHIPINFO_IOCTL, &info) == 0 &&
                      std::string(info.label).rfind("300b000", 0) == 0;
         ::close(fd);
         if (match) return e.path().string();
     }
+    if (denied)
+        throw std::runtime_error("no permission to open /dev/gpiochip*: run with sudo");
     throw std::runtime_error("H616 main pinctrl (300b000.pinctrl) not found");
 }
 
@@ -113,10 +154,11 @@ public:
         if (::ioctl(fd_, GPIO_V2_LINE_SET_VALUES_IOCTL, &v) < 0) die("set line value");
     }
 
-    // Waits up to `timeout` for one edge. Returns false on timeout.
+    // Waits up to `timeout` for one edge. Returns false on timeout or Ctrl-C.
     bool wait_edge(std::chrono::milliseconds timeout, gpio_v2_line_event& ev) {
         pollfd p{fd_, POLLIN, 0};
         int r = ::poll(&p, 1, static_cast<int>(timeout.count()));
+        if (r < 0 && errno == EINTR) return false;
         if (r < 0) die("poll");
         if (r == 0) return false;
         if (::read(fd_, &ev, sizeof ev) != sizeof ev) die("read edge event");
@@ -201,6 +243,52 @@ private:
     uint32_t speed_;
 };
 
+// --- I2C ---------------------------------------------------------------------
+
+std::string i2c3_path() {
+    if (!fs::exists("/sys/class/i2c-dev"))
+        throw std::runtime_error("no /sys/class/i2c-dev: run sudo modprobe i2c-dev");
+    for (const auto& e : fs::directory_iterator("/sys/class/i2c-dev")) {
+        std::error_code ec;
+        const auto dev = fs::canonical(e.path() / "device", ec).string();
+        if (!ec && dev.find(I2C3_NODE) != std::string::npos)
+            return "/dev/" + e.path().filename().string();
+    }
+    throw std::runtime_error("I2C3 not found; is opiz13-bench-i2c3-uart5.dts loaded?");
+}
+
+class I2c {
+public:
+    I2c() {
+        const auto path = i2c3_path();
+        fd_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+        if (fd_ < 0) die("open " + path);
+    }
+    I2c(const I2c&) = delete;
+    ~I2c() { if (fd_ >= 0) ::close(fd_); }
+
+    bool read(uint8_t addr, uint8_t reg, uint8_t* buf, uint16_t len) {
+        i2c_msg msgs[2] = {
+            {addr, 0, 1, &reg},
+            {addr, I2C_M_RD, len, buf}};
+        i2c_rdwr_ioctl_data d{msgs, 2};
+        return ::ioctl(fd_, I2C_RDWR, &d) >= 0;
+    }
+    bool write(uint8_t addr, std::vector<uint8_t> bytes) {
+        i2c_msg m{addr, 0, static_cast<uint16_t>(bytes.size()), bytes.data()};
+        i2c_rdwr_ioctl_data d{&m, 1};
+        return ::ioctl(fd_, I2C_RDWR, &d) >= 0;
+    }
+    std::optional<uint8_t> reg8(uint8_t addr, uint8_t reg) {
+        uint8_t v;
+        if (!read(addr, reg, &v, 1)) return std::nullopt;
+        return v;
+    }
+
+private:
+    int fd_ = -1;
+};
+
 // --- 595 ---------------------------------------------------------------------
 
 uint8_t load_595() {
@@ -229,6 +317,8 @@ struct Options {
     uint32_t speed = 3'200'000;
     std::string order = "GRB";
     uint16_t level = 0x0800;
+    bool keep = false;
+    int oled_col_offset = 0;   // 2 for an SH1106 controller
 };
 
 // 4 SPI bits per LED bit: 1000 for 0, 1100 for 1. One byte carries two LED bits.
@@ -270,18 +360,218 @@ std::vector<Rgb> pattern(const std::string& name, uint16_t l) {
     return std::vector<Rgb>(10, it->second);
 }
 
+// --- OLED (SSD1306 128x64, page addressing so SH1106 works too) ------------
+
+using Fb = std::array<uint8_t, 128 * 8>;   // 8 pages of 128 columns, LSB = top row
+
+class Oled {
+public:
+    Oled(Lines& gpio, int col_offset) : g_(gpio), spi_(0, 8'000'000), off_(col_offset) {}
+
+    void cmd(std::vector<uint8_t> c) { g_.set(OLED_DC, false); spi_.write(c); }
+
+    void init() {
+        g_.set(OLED_RST, false);
+        std::this_thread::sleep_for(10ms);
+        g_.set(OLED_RST, true);
+        std::this_thread::sleep_for(10ms);
+        cmd({0xAE,               // display off
+             0xD5, 0x80,         // clock divide
+             0xA8, 0x3F,         // multiplex 64
+             0xD3, 0x00,         // display offset 0
+             0x40,               // start line 0
+             0x8D, 0x14,         // SSD1306 charge pump on
+             0xA1, 0xC8,         // segment remap, COM scan reversed
+             0xDA, 0x12,         // COM pins
+             0x81, 0xCF,         // contrast
+             0xD9, 0xF1,         // pre-charge
+             0xDB, 0x40,         // VCOMH
+             0xA4, 0xA6});       // show RAM, normal (not inverted)
+        if (off_) cmd({0xAD, 0x8B});   // SH1106 DC-DC on
+        cmd({0xAF});             // display on
+    }
+
+    void show(const Fb& fb) {
+        for (int page = 0; page < 8; ++page) {
+            const int col = off_;
+            cmd({static_cast<uint8_t>(0xB0 | page),
+                 static_cast<uint8_t>(col & 0x0F),
+                 static_cast<uint8_t>(0x10 | (col >> 4))});
+            g_.set(OLED_DC, true);
+            spi_.write(std::vector<uint8_t>(fb.begin() + page * 128, fb.begin() + (page + 1) * 128));
+        }
+    }
+
+    static void pixel(Fb& fb, int x, int y) {
+        if (x >= 0 && x < 128 && y >= 0 && y < 64)
+            fb[static_cast<size_t>((y / 8) * 128 + x)] |= static_cast<uint8_t>(1u << (y % 8));
+    }
+
+private:
+    Lines& g_;
+    Spi spi_;
+    int off_;
+};
+
+// --- clean-up ----------------------------------------------------------------
+
+// Everything off, in an order that needs the least power on: LEDs and 595
+// (both on 5 V) first, then the OLED (on 3V3), then the rail itself.
+void shutdown_all(const Options& o) {
+    if (o.keep) return;
+    const std::map<unsigned, bool> all_off = {
+        {RAIL_3V3, false}, {LED_GATE, false}, {LATCH_595, false}, {OLED_DC, false},
+        {OLED_RST, false}, {FAN1, false}, {FAN2, false}, {BUZZ1, false}, {BUZZ2, false}};
+    try {
+        auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false},
+                                 {OLED_DC, false}, {OLED_RST, true}, {FAN1, false},
+                                 {FAN2, false}, {BUZZ1, false}, {BUZZ2, false}});
+        try {
+            Spi panel(1, o.speed);
+            send_leds(g, panel, pattern("off", 0), o.order);
+            write_595(g, panel, 0);
+            Spi oled(0, 8'000'000);
+            oled.write({0xAE});   // display off
+        } catch (const std::exception& e) {
+            std::cerr << "clean-up: SPI part skipped (" << e.what() << ")\n";
+        }
+        for (auto [line, v] : all_off) g.set(line, v);
+        std::cerr << "clean-up: everything off.\n";
+    } catch (const std::exception& e) {
+        std::cerr << "clean-up failed: " << e.what() << "\n";
+    }
+}
+
+// --- sensors -----------------------------------------------------------------
+
+struct Bmp280 {
+    uint8_t addr = 0;
+    uint8_t id = 0;
+    uint16_t t1 = 0, p1 = 0;
+    int16_t t2 = 0, t3 = 0, p2 = 0, p3 = 0, p4 = 0, p5 = 0, p6 = 0, p7 = 0, p8 = 0, p9 = 0;
+
+    bool find(I2c& bus) {
+        for (uint8_t a : {0x76, 0x77}) {
+            auto v = bus.reg8(a, 0xD0);   // chip id
+            if (v) { addr = a; id = *v; return true; }
+        }
+        return false;
+    }
+    std::string name() const {
+        switch (id) {
+            case 0x58: return "BMP280";
+            case 0x60: return "BME280";
+            case 0x61: return "BME680 (not decoded by this tool)";
+            default: return "unknown chip id";
+        }
+    }
+    bool load_calibration(I2c& bus) {
+        uint8_t c[24];
+        if (!bus.read(addr, 0x88, c, sizeof c)) return false;
+        auto u = [&](int i) { return static_cast<uint16_t>(c[i] | (c[i + 1] << 8)); };
+        auto s = [&](int i) { return static_cast<int16_t>(u(i)); };
+        t1 = u(0); t2 = s(2); t3 = s(4);
+        p1 = u(6); p2 = s(8); p3 = s(10); p4 = s(12); p5 = s(14);
+        p6 = s(16); p7 = s(18); p8 = s(20); p9 = s(22);
+        return true;
+    }
+    // Forced mode, x1 oversampling. Datasheet floating-point compensation.
+    bool measure(I2c& bus, double& temp_c, double& press_hpa) {
+        if (!bus.write(addr, {0xF4, 0x25})) return false;
+        std::this_thread::sleep_for(15ms);
+        uint8_t d[6];
+        if (!bus.read(addr, 0xF7, d, sizeof d)) return false;
+        const int32_t adc_p = (d[0] << 12) | (d[1] << 4) | (d[2] >> 4);
+        const int32_t adc_t = (d[3] << 12) | (d[4] << 4) | (d[5] >> 4);
+
+        double v1 = (adc_t / 16384.0 - t1 / 1024.0) * t2;
+        double v2 = std::pow(adc_t / 131072.0 - t1 / 8192.0, 2) * t3;
+        const double t_fine = v1 + v2;
+        temp_c = t_fine / 5120.0;
+
+        v1 = t_fine / 2.0 - 64000.0;
+        v2 = v1 * v1 * p6 / 32768.0;
+        v2 = v2 + v1 * p5 * 2.0;
+        v2 = v2 / 4.0 + p4 * 65536.0;
+        v1 = (p3 * v1 * v1 / 524288.0 + p2 * v1) / 524288.0;
+        v1 = (1.0 + v1 / 32768.0) * p1;
+        if (v1 == 0) return false;
+        double p = 1048576.0 - adc_p;
+        p = (p - v2 / 4096.0) * 6250.0 / v1;
+        v1 = p9 * p * p / 2147483648.0;
+        v2 = p * p8 / 32768.0;
+        p = p + (v1 + v2 + p7) / 16.0;
+        press_hpa = p / 100.0;
+        return true;
+    }
+};
+
+struct Ccs811 {
+    uint8_t addr = 0;
+
+    bool find(I2c& bus) {
+        for (uint8_t a : {0x5A, 0x5B}) {
+            auto v = bus.reg8(a, 0x20);   // HW_ID, 0x81 expected
+            if (v && *v == 0x81) { addr = a; return true; }
+        }
+        return false;
+    }
+    // Boot mode -> app mode, then a measurement every second.
+    std::string start(I2c& bus) {
+        auto st = bus.reg8(addr, 0x00);
+        if (!st) return "STATUS read failed";
+        if (!(*st & 0x10)) return "no valid application firmware (STATUS 0x" + hex(*st) + ")";
+        if (!(*st & 0x80)) {
+            if (!bus.write(addr, {0xF4})) return "APP_START failed";
+            std::this_thread::sleep_for(20ms);
+        }
+        if (!bus.write(addr, {0x01, 0x10})) return "MEAS_MODE write failed";
+        return "";
+    }
+    bool read(I2c& bus, int& eco2, int& tvoc, uint8_t& status) {
+        auto st = bus.reg8(addr, 0x00);
+        if (!st) return false;
+        status = *st;
+        if (!(status & 0x08)) return false;   // no new data yet
+        uint8_t d[4];
+        if (!bus.read(addr, 0x02, d, sizeof d)) return false;
+        eco2 = (d[0] << 8) | d[1];
+        tvoc = (d[2] << 8) | d[3];
+        return true;
+    }
+    static std::string hex(uint8_t v) {
+        char b[3];
+        std::snprintf(b, sizeof b, "%02x", v);
+        return b;
+    }
+};
+
+void print_cpu_temps() {
+    for (const auto& e : fs::directory_iterator("/sys/class/thermal")) {
+        if (e.path().filename().string().rfind("thermal_zone", 0) != 0) continue;
+        std::ifstream type(e.path() / "type"), temp(e.path() / "temp");
+        std::string t;
+        long mc = 0;
+        if (type >> t && temp >> mc) std::printf("  %-14s %.1f C\n", t.c_str(), mc / 1000.0);
+    }
+}
+
 // --- commands ----------------------------------------------------------------
 
 void cmd_info() {
-    std::cout << "gpiochip: " << main_chip() << "\n"
-              << "spi bus : " << spi_bus() << "\n"
-              << "595 state (last written by this tool): 0x" << std::hex
+    const auto chip = main_chip();
+    std::cout << "gpiochip: " << chip << "\n";
+    try { std::cout << "spi bus : " << spi_bus() << "\n"; }
+    catch (const std::exception& e) { std::cout << "spi bus : " << e.what() << "\n"; }
+    try { std::cout << "i2c3    : " << i2c3_path() << "\n"; }
+    catch (const std::exception& e) { std::cout << "i2c3    : " << e.what() << "\n"; }
+    std::cout << "595 state (last written by this tool): 0x" << std::hex
               << unsigned(load_595()) << std::dec << "\n";
 }
 
 void cmd_rail(bool on) {
     auto g = Lines::outputs({{RAIL_3V3, on}});
-    wait_enter(std::string("3V3 rail ") + (on ? "on" : "off") + ". Enter to release... ");
+    wait_enter(std::string("3V3 rail ") + (on ? "on" : "off") + ". Enter to finish... ");
 }
 
 void cmd_595(const Options& o, uint8_t value) {
@@ -289,7 +579,7 @@ void cmd_595(const Options& o, uint8_t value) {
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
     write_595(g, spi, value);
     char buf[64];
-    std::snprintf(buf, sizeof buf, "595 = 0x%02x. Enter to release... ", value);
+    std::snprintf(buf, sizeof buf, "595 = 0x%02x. Enter to finish... ", value);
     wait_enter(buf);
 }
 
@@ -301,30 +591,28 @@ void cmd_modules(const Options& o) {
         {Q_BMP280_PWR, "BMP280 power LED (LED11)"},
         {Q_CCS811_PWR, "CCS811 power LED (LED12)"}};
     for (auto [bit, what] : steps) {
+        if (g_stop) break;
         write_595(g, spi, static_cast<uint8_t>(1u << bit));
         wait_enter("Q" + std::to_string(bit) + " on: " + what +
                    " should be lit, others off. Enter for next... ");
     }
-    write_595(g, spi, 0);
-    std::cout << "All module outputs off.\n";
 }
 
 void cmd_leds(const Options& o, const std::string& name) {
     Spi spi(1, o.speed);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}});
     if (name == "walk") {
-        for (size_t i = 0; i < LED_NAMES.size(); ++i) {
+        for (size_t i = 0; i < LED_NAMES.size() && !g_stop; ++i) {
             std::vector<Rgb> f(10, Rgb{0, 0, 0});
             f[i] = {o.level, o.level, o.level};
             send_leds(g, spi, f, o.order);
             wait_enter("Only LED " + std::to_string(i) + " (" + LED_NAMES[i] +
                        ") should be white. Enter for next... ");
         }
-        send_leds(g, spi, pattern("off", 0), o.order);
         return;
     }
     send_leds(g, spi, pattern(name, o.level), o.order);
-    wait_enter("LEDs: " + name + ". Enter to release... ");
+    wait_enter("LEDs: " + name + ". Enter to finish... ");
 }
 
 void cmd_scope(const Options& o) {
@@ -332,12 +620,11 @@ void cmd_scope(const Options& o) {
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}});
     std::vector<Rgb> f(10, Rgb{0, 0, 0});
     f[0] = {o.level, 0, 0};
-    std::cout << "Sending a red frame to LED 0 every 10 ms for 60 s. Trigger on Q7S (595 pin 9).\n"
-                 "Expect 5 V pulses: about 1/4 of the bit period for 0, 1/2 for 1.\n";
-    const auto end = std::chrono::steady_clock::now() + 60s;
-    while (std::chrono::steady_clock::now() < end) {
+    std::cout << "Sending a red frame to LED 0 every 10 ms. Trigger on Q7S (595 pin 9).\n"
+                 "Expect 5 V pulses: about 1/4 of the bit period for 0, 1/2 for 1. Ctrl-C to stop.\n";
+    while (!g_stop) {
         send_leds(g, spi, f, o.order);
-        std::this_thread::sleep_for(10ms);
+        nap(10ms);
     }
 }
 
@@ -352,13 +639,48 @@ void cmd_gate(const Options& o) {
     std::cout << "LEDs set to blue. Hammering SPI1 for 5 s: OLED NOPs + 595 rewrites.\n";
     const auto end = std::chrono::steady_clock::now() + 5s;
     int n = 0;
-    while (std::chrono::steady_clock::now() < end) {
+    while (!g_stop && std::chrono::steady_clock::now() < end) {
         oled.write(nops);
         write_595(g, panel, state);
         ++n;
     }
     std::cout << n << " rounds sent. Did any LED flicker or change colour? It shouldn't.\n";
-    wait_enter("Enter to release... ");
+    wait_enter("Enter to finish... ");
+}
+
+void cmd_oled(const Options& o) {
+    auto g = Lines::outputs({{RAIL_3V3, true}, {OLED_DC, false}, {OLED_RST, true}});
+    std::this_thread::sleep_for(50ms);   // let the rail settle
+    Oled d(g, o.oled_col_offset);
+    d.init();
+
+    Fb fb{};
+    fb.fill(0xFF);
+    d.show(fb);
+    wait_enter("All pixels on. A dark band at the left or right edge = SH1106, retry with --sh1106. Enter... ");
+
+    fb.fill(0x00);
+    for (int x = 0; x < 128; ++x) { Oled::pixel(fb, x, 0); Oled::pixel(fb, x, 63); }
+    for (int y = 0; y < 64; ++y) { Oled::pixel(fb, 0, y); Oled::pixel(fb, 127, y); }
+    for (int x = 0; x < 128; ++x) { Oled::pixel(fb, x, x / 2); Oled::pixel(fb, x, 63 - x / 2); }
+    d.show(fb);
+    wait_enter("Border on all four edges and an X through the middle. Enter... ");
+
+    for (int col = 0; col < 128; ++col)   // 8x8 checkerboard
+        for (int page = 0; page < 8; ++page)
+            fb[static_cast<size_t>(page * 128 + col)] = ((col / 8 + page) % 2) ? 0xFF : 0x00;
+    d.show(fb);
+    wait_enter("8x8 checkerboard, no stuck rows or columns. Enter... ");
+
+    d.cmd({0xA7});
+    wait_enter("Inverted. Enter... ");
+    d.cmd({0xA6});
+    for (int c = 0; c <= 255 && !g_stop; c += 15) {
+        d.cmd({0x81, static_cast<uint8_t>(c)});
+        nap(80ms);
+    }
+    d.cmd({0x81, 0xCF});
+    wait_enter("Contrast swept dark to bright. Enter to finish... ");
 }
 
 void cmd_button(int seconds) {
@@ -367,12 +689,12 @@ void cmd_button(int seconds) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
     int edges = 0, presses = 0;
     uint64_t last = 0;
-    for (;;) {
+    while (!g_stop) {
         auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
             end - std::chrono::steady_clock::now());
         if (left <= 0ms) break;
         gpio_v2_line_event ev{};
-        if (!g.wait_edge(left, ev)) break;
+        if (!g.wait_edge(left, ev)) continue;
         ++edges;
         const bool rising = ev.id == GPIO_V2_LINE_EVENT_RISING_EDGE;
         if (rising) ++presses;
@@ -389,12 +711,12 @@ void cmd_buzz(int which) {
     auto g = Lines::outputs({{pin, false}});
     std::cout << "Buzzer " << which << ": held high 0.7 s.\n";
     g.set(pin, true);
-    std::this_thread::sleep_for(700ms);
+    nap(700ms);
     g.set(pin, false);
-    std::this_thread::sleep_for(500ms);
+    nap(500ms);
     std::cout << "Buzzer " << which << ": 1 kHz square wave 0.7 s.\n";
     const auto end = std::chrono::steady_clock::now() + 700ms;
-    while (std::chrono::steady_clock::now() < end) {
+    while (!g_stop && std::chrono::steady_clock::now() < end) {
         g.set(pin, true);
         std::this_thread::sleep_for(500us);
         g.set(pin, false);
@@ -404,10 +726,13 @@ void cmd_buzz(int which) {
                  "Only a click, then a tone on the second part = passive buzzer.\n";
 }
 
-void cmd_fan(int which, int seconds) {
-    auto g = Lines::outputs({{which == 1 ? FAN1 : FAN2, true}});
-    std::cout << "Fan " << which << " on for " << seconds << " s (and its indicator LED).\n";
-    std::this_thread::sleep_for(std::chrono::seconds(seconds));
+void cmd_fan(int which, bool on, int seconds) {
+    const unsigned pin = which == 1 ? FAN1 : FAN2;
+    auto g = Lines::outputs({{pin, on}});
+    std::cout << "Fan " << which << " gate held " << (on ? "HIGH" : "LOW") << " for "
+              << seconds << " s. Fan and its indicator LED should be " << (on ? "on" : "off")
+              << ".\n";
+    nap(std::chrono::seconds(seconds));
 }
 
 void cmd_e18(const Options& o, const std::string& action) {
@@ -418,43 +743,95 @@ void cmd_e18(const Options& o, const std::string& action) {
         state &= static_cast<uint8_t>(~(1u << Q_E18_PWR));
         write_595(g, spi, state);
         std::cout << "E18 power off.\n";
-        if (action == "cycle") std::this_thread::sleep_for(1s);
+        if (action == "cycle") nap(1s);
     }
     if (action == "on" || action == "cycle") {
         state |= static_cast<uint8_t>(1u << Q_E18_PWR);
         write_595(g, spi, state);
         std::cout << "E18 power on. Talk to it on UART5 now (e.g. picocom -b 115200).\n";
     }
-    wait_enter("Enter to release (the rail may drop and power it off)... ");
+    wait_enter("Enter to finish (this powers it off again)... ");
+}
+
+void cmd_sensors(const Options& o, int count) {
+    Spi spi(1, o.speed);
+    auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
+    write_595(g, spi, static_cast<uint8_t>(load_595() | (1u << Q_BMP280_PWR) | (1u << Q_CCS811_PWR)));
+    nap(100ms);   // module power-up
+
+    I2c bus;
+    Bmp280 bmp;
+    Ccs811 ccs;
+    const bool have_bmp = bmp.find(bus) && bmp.load_calibration(bus);
+    const bool have_ccs = ccs.find(bus);
+    std::cout << "BMP module: " << (have_bmp ? bmp.name() : std::string("not found at 0x76/0x77"))
+              << (have_bmp ? " at 0x" + Ccs811::hex(bmp.addr) : "") << "\n";
+    std::cout << "CCS811    : " << (have_ccs ? "found at 0x" + Ccs811::hex(ccs.addr)
+                                             : std::string("not found at 0x5a/0x5b")) << "\n";
+    if (have_ccs) {
+        const auto err = ccs.start(bus);
+        if (!err.empty()) std::cout << "CCS811    : " << err << "\n";
+        else std::cout << "CCS811    : running, 1 s mode. Needs ~20 min to settle; "
+                          "first readings sit at 400 ppm / 0 ppb.\n";
+    }
+    std::cout << "CPU:\n";
+    print_cpu_temps();
+
+    for (int i = 0; i < count && !g_stop; ++i) {
+        if (!nap(1s)) break;
+        std::printf("[%2d]", i + 1);
+        if (have_bmp && bmp.id != 0x61) {
+            double t = 0, p = 0;
+            if (bmp.measure(bus, t, p)) std::printf("  %.2f C  %.2f hPa", t, p);
+            else std::printf("  BMP read failed");
+        }
+        if (have_ccs) {
+            int eco2 = 0, tvoc = 0;
+            uint8_t st = 0;
+            if (ccs.read(bus, eco2, tvoc, st))
+                std::printf("  eCO2 %d ppm  TVOC %d ppb", eco2, tvoc);
+            else
+                std::printf("  CCS811 no new data (STATUS 0x%02x)", st);
+        }
+        std::printf("\n");
+    }
 }
 
 void usage() {
     std::cout <<
-        "usage: opiz13-bench [--speed HZ] [--order GRB] [--level 0x0800] COMMAND [ARGS]\n"
+        "usage: opiz13-bench [OPTIONS] COMMAND [ARGS]\n"
         "\n"
-        "  info                     detected gpiochip and spidev bus\n"
+        "  info                     detected gpiochip, spidev bus and I2C3\n"
         "  rail on|off              switch the 3V3 rail\n"
         "  595 BYTE                 write one byte to the 595 and latch it (e.g. 0x08)\n"
         "  modules                  step the module power switches\n"
         "  leds [PATTERN]           off|red|green|blue|white|rainbow|walk (default rainbow)\n"
-        "  scope                    repeat a frame for 60 s, scope on Q7S\n"
+        "  scope                    repeat a frame until Ctrl-C, scope on Q7S\n"
         "  gate                     check SPI traffic can't reach the LEDs\n"
+        "  oled                     OLED test patterns, inversion and contrast\n"
+        "  sensors [COUNT]          power the modules, read BMP280 + CCS811 (default 10 s)\n"
         "  button [SECONDS]         watch PH8 edges (default 20 s)\n"
         "  buzz 1|2                 tell active from passive buzzers\n"
-        "  fan 1|2 [SECONDS]        run a fan (default 3 s)\n"
+        "  fan 1|2 [on|off] [SEC]   hold a fan gate high or low (default on, 3 s)\n"
         "  e18 on|off|cycle         switch the Zigbee module's power\n"
         "\n"
         "  --speed HZ               SPI clock for the panel device (default 3200000)\n"
         "  --order ORDER            LED channel order (default GRB)\n"
-        "  --level N                16-bit LED brightness per channel (default 0x0800)\n";
+        "  --level N                16-bit LED brightness per channel (default 0x0800)\n"
+        "  --sh1106                 OLED is an SH1106 (2-column offset)\n"
+        "  --keep                   don't switch everything off at the end\n";
 }
 
 int run(std::vector<std::string> args) {
     Options o;
     while (!args.empty() && args.front().rfind("--", 0) == 0) {
-        if (args.size() < 2) { usage(); return 2; }
-        const auto key = args[0], val = args[1];
-        args.erase(args.begin(), args.begin() + 2);
+        const auto key = args.front();
+        args.erase(args.begin());
+        if (key == "--keep") { o.keep = true; continue; }
+        if (key == "--sh1106") { o.oled_col_offset = 2; continue; }
+        if (args.empty()) { usage(); return 2; }
+        const auto val = args.front();
+        args.erase(args.begin());
         if (key == "--speed") o.speed = static_cast<uint32_t>(std::stoul(val, nullptr, 0));
         else if (key == "--order") o.order = val;
         else if (key == "--level") o.level = static_cast<uint16_t>(std::stoul(val, nullptr, 0));
@@ -466,22 +843,34 @@ int run(std::vector<std::string> args) {
         return i < args.size() ? args[i] : def;
     };
 
-    if (cmd == "info") cmd_info();
-    else if (cmd == "rail") cmd_rail(arg(1) == "on");
-    else if (cmd == "595") cmd_595(o, static_cast<uint8_t>(std::stoul(arg(1, "0"), nullptr, 0)));
-    else if (cmd == "modules") cmd_modules(o);
-    else if (cmd == "leds") cmd_leds(o, arg(1, "rainbow"));
-    else if (cmd == "scope") cmd_scope(o);
-    else if (cmd == "gate") cmd_gate(o);
-    else if (cmd == "button") cmd_button(std::stoi(arg(1, "20")));
-    else if (cmd == "buzz") cmd_buzz(std::stoi(arg(1, "1")));
-    else if (cmd == "fan") cmd_fan(std::stoi(arg(1, "1")), std::stoi(arg(2, "3")));
-    else if (cmd == "e18") cmd_e18(o, arg(1, "cycle"));
-    else { usage(); return 2; }
-    return 0;
+    if (cmd == "info") { cmd_info(); return 0; }
+
+    int rc = 0;
+    try {
+        if (cmd == "rail") cmd_rail(arg(1) == "on");
+        else if (cmd == "595") cmd_595(o, static_cast<uint8_t>(std::stoul(arg(1, "0"), nullptr, 0)));
+        else if (cmd == "modules") cmd_modules(o);
+        else if (cmd == "leds") cmd_leds(o, arg(1, "rainbow"));
+        else if (cmd == "scope") cmd_scope(o);
+        else if (cmd == "gate") cmd_gate(o);
+        else if (cmd == "oled") cmd_oled(o);
+        else if (cmd == "sensors") cmd_sensors(o, std::stoi(arg(1, "10")));
+        else if (cmd == "button") cmd_button(std::stoi(arg(1, "20")));
+        else if (cmd == "buzz") cmd_buzz(std::stoi(arg(1, "1")));
+        else if (cmd == "fan") cmd_fan(std::stoi(arg(1, "1")), arg(2, "on") != "off",
+                                       std::stoi(arg(3, "3")));
+        else if (cmd == "e18") cmd_e18(o, arg(1, "cycle"));
+        else { usage(); return 2; }
+    } catch (const std::exception& e) {
+        std::cerr << "opiz13-bench: " << e.what() << "\n";
+        rc = 1;
+    }
+    shutdown_all(o);
+    return rc;
 }
 
 int main(int argc, char** argv) {
+    install_signals();
     try {
         return run(std::vector<std::string>(argv + 1, argv + argc));
     } catch (const std::exception& e) {
