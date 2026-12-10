@@ -20,6 +20,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -70,6 +71,7 @@ constexpr const char* STATE_595 = "/tmp/opiz13-595.state";
 constexpr int PANEL_CS = 0;
 constexpr int OLED_CS = 1;
 constexpr const char* I2C3_NODE = "5002c00.i2c";   // H616 I2C3 base address
+constexpr const char* UART5_NODE = "5001400.serial"; // H616 UART5 base address
 
 // --- Ctrl-C ------------------------------------------------------------------
 
@@ -294,6 +296,8 @@ public:
 private:
     int fd_ = -1;
 };
+
+std::string uart5_path();   // defined with the E18 code below
 
 // --- 595 ---------------------------------------------------------------------
 
@@ -577,6 +581,8 @@ void cmd_info() {
     catch (const std::exception& e) { std::cout << "spi bus : " << e.what() << "\n"; }
     try { std::cout << "i2c3    : " << i2c3_path() << "\n"; }
     catch (const std::exception& e) { std::cout << "i2c3    : " << e.what() << "\n"; }
+    try { std::cout << "uart5   : " << uart5_path() << "\n"; }
+    catch (const std::exception& e) { std::cout << "uart5   : " << e.what() << "\n"; }
     std::cout << "595 state (last written by this tool): 0x" << std::hex
               << unsigned(load_595()) << std::dec << "\n";
 }
@@ -802,6 +808,142 @@ void cmd_e18(const Options& o, const std::string& action) {
     wait_enter("Enter to finish (this powers it off again)... ");
 }
 
+// --- E18 (CC2530) over UART5 ---------------------------------------------------
+
+std::string uart5_path() {
+    for (const auto& e : fs::directory_iterator("/sys/class/tty")) {
+        std::error_code ec;
+        const auto dev = fs::canonical(e.path() / "device", ec).string();
+        if (!ec && dev.find(UART5_NODE) != std::string::npos)
+            return "/dev/" + e.path().filename().string();
+    }
+    throw std::runtime_error("UART5 not found; is opiz13-bench-uart5.dts loaded?");
+}
+
+class Tty {
+public:
+    explicit Tty(const std::string& path) {
+        fd_ = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
+        if (fd_ < 0) die("open " + path);
+    }
+    Tty(const Tty&) = delete;
+    ~Tty() { if (fd_ >= 0) ::close(fd_); }
+
+    void baud(speed_t b) {
+        termios t{};
+        if (::tcgetattr(fd_, &t) < 0) die("tcgetattr");
+        ::cfmakeraw(&t);
+        ::cfsetispeed(&t, b);
+        ::cfsetospeed(&t, b);
+        t.c_cflag |= CLOCAL | CREAD;
+        t.c_cflag &= ~CRTSCTS;
+        t.c_cc[VMIN] = 0;
+        t.c_cc[VTIME] = 1;   // 100 ms read timeout
+        if (::tcsetattr(fd_, TCSANOW, &t) < 0) die("tcsetattr");
+        ::tcflush(fd_, TCIOFLUSH);
+    }
+    void send(const std::vector<uint8_t>& b) {
+        if (::write(fd_, b.data(), b.size()) != static_cast<ssize_t>(b.size())) die("tty write");
+        ::tcdrain(fd_);
+    }
+    // Collects whatever arrives within `window`.
+    std::vector<uint8_t> collect(std::chrono::milliseconds window) {
+        std::vector<uint8_t> out;
+        const auto end = std::chrono::steady_clock::now() + window;
+        uint8_t buf[256];
+        while (!g_stop && std::chrono::steady_clock::now() < end) {
+            ssize_t n = ::read(fd_, buf, sizeof buf);
+            if (n > 0) out.insert(out.end(), buf, buf + n);
+        }
+        return out;
+    }
+
+private:
+    int fd_ = -1;
+};
+
+std::string hexdump(const std::vector<uint8_t>& v) {
+    if (v.empty()) return "(nothing)";
+    std::string s;
+    char b[4];
+    for (auto c : v) { std::snprintf(b, sizeof b, "%02x ", c); s += b; }
+    return s;
+}
+
+// Z-Stack ZNP (MT) frame: FE len cmd0 cmd1 data... fcs, fcs = XOR of len..data.
+std::vector<uint8_t> mt_frame(uint8_t cmd0, uint8_t cmd1, const std::vector<uint8_t>& data = {}) {
+    std::vector<uint8_t> f{0xFE, static_cast<uint8_t>(data.size()), cmd0, cmd1};
+    f.insert(f.end(), data.begin(), data.end());
+    uint8_t fcs = 0;
+    for (size_t i = 1; i < f.size(); ++i) fcs ^= f[i];
+    f.push_back(fcs);
+    return f;
+}
+
+// Finds an MT response frame with the given cmd0/cmd1 and returns its data.
+std::optional<std::vector<uint8_t>> mt_find(const std::vector<uint8_t>& rx, uint8_t cmd0, uint8_t cmd1) {
+    for (size_t i = 0; i + 4 < rx.size(); ++i) {
+        if (rx[i] != 0xFE) continue;
+        const size_t len = rx[i + 1];
+        if (i + 5 + len > rx.size()) continue;
+        if (rx[i + 2] != cmd0 || rx[i + 3] != cmd1) continue;
+        uint8_t fcs = 0;
+        for (size_t k = i + 1; k < i + 4 + len; ++k) fcs ^= rx[k];
+        if (fcs != rx[i + 4 + len]) continue;
+        return std::vector<uint8_t>(rx.begin() + static_cast<long>(i + 4), rx.begin() + static_cast<long>(i + 4 + len));
+    }
+    return std::nullopt;
+}
+
+void cmd_e18_ping(const Options& o) {
+    const auto path = uart5_path();
+    Spi spi(PANEL_CS, o.speed);
+    auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
+    Tty tty(path);
+    tty.baud(B115200);
+
+    // Power-cycle the module and record what it says while booting.
+    uint8_t state = load_595();
+    write_595(g, spi, static_cast<uint8_t>(state & ~(1u << Q_E18_PWR)));
+    nap(500ms);
+    tty.baud(B115200);
+    write_595(g, spi, static_cast<uint8_t>(state | (1u << Q_E18_PWR)));
+    std::cout << "E18 powered on, " << path << " at 115200 8N1. Boot output (2 s):\n  "
+              << hexdump(tty.collect(2000ms)) << "\n";
+
+    // ZNP SYS_PING (0x21 0x01) and SYS_VERSION (0x21 0x02) at the usual rates.
+    const std::pair<speed_t, const char*> rates[] = {
+        {B115200, "115200"}, {B57600, "57600"}, {B38400, "38400"}, {B9600, "9600"}};
+    for (auto [rate, name] : rates) {
+        if (g_stop) break;
+        tty.baud(rate);
+        tty.send(mt_frame(0x21, 0x01));
+        auto rx = tty.collect(500ms);
+        tty.send(mt_frame(0x21, 0x02));
+        auto rx2 = tty.collect(500ms);
+        rx.insert(rx.end(), rx2.begin(), rx2.end());
+        std::cout << name << " baud, ZNP ping + version -> " << hexdump(rx) << "\n";
+        auto ping = mt_find(rx, 0x61, 0x01);
+        auto ver = mt_find(rx, 0x61, 0x02);
+        if (ping && ping->size() >= 2)
+            std::printf("  ZNP answers. Capabilities 0x%04x\n", (*ping)[0] | ((*ping)[1] << 8));
+        if (ver && ver->size() >= 5) {
+            std::printf("  Z-Stack: transport %u, product %u, version %u.%u.%u",
+                        (*ver)[0], (*ver)[1], (*ver)[2], (*ver)[3], (*ver)[4]);
+            if (ver->size() >= 9)
+                std::printf(", build %u", (*ver)[5] | ((*ver)[6] << 8) | ((*ver)[7] << 16) | ((*ver)[8] << 24));
+            std::printf("\n");
+        }
+        if (ping || ver) {
+            std::cout << "  -> Z-Stack ZNP firmware. Usable as a Zigbee coordinator on " << path
+                      << " at " << name << " baud.\n";
+            return;
+        }
+    }
+    std::cout << "No ZNP answer at any rate. If the boot output above is empty too, the module\n"
+                 "is silent (blank or non-UART firmware); otherwise it runs something else.\n";
+}
+
 void cmd_sensors(const Options& o, int count) {
     Spi spi(PANEL_CS, o.speed);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
@@ -864,6 +1006,7 @@ void usage() {
         "  buzz 1|2                 tell active from passive buzzers\n"
         "  fan 1|2 [on|off] [SEC]   hold a fan gate high or low (default on, 3 s)\n"
         "  e18 on|off|cycle         switch the Zigbee module's power\n"
+        "  e18 ping                 power-cycle the E18, show boot output, probe for Z-Stack ZNP\n"
         "\n"
         "  --speed HZ               SPI clock for the panel device (default 3200000)\n"
         "  --order ORDER            LED channel order (default GRB)\n"
@@ -916,6 +1059,7 @@ int run(std::vector<std::string> argv) {
         else if (cmd == "buzz") cmd_buzz(std::stoi(arg(1, "1")));
         else if (cmd == "fan") cmd_fan(std::stoi(arg(1, "1")), arg(2, "on") != "off",
                                        std::stoi(arg(3, "3")));
+        else if (cmd == "e18" && arg(1) == "ping") cmd_e18_ping(o);
         else if (cmd == "e18") cmd_e18(o, arg(1, "cycle"));
         else { usage(); return 2; }
     } catch (const std::exception& e) {
