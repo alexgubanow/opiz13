@@ -150,8 +150,9 @@ sudo ./build/opiz13-ccflash write znp-e18.bin
 sudo ./build/opiz13-bench e18 ping
 ```
 
-The patch changes 4 bytes in each of the image's two UART init routines (see
-`cmd_patch_uart`). Use the .hex from the zip: its .bin is not a flat flash image.
+The patch changes 4 bytes in each of the image's two UART init routines, and 2 bytes
+at boot that read P2.0 (E18 pin 5, unconnected, pulled high) to choose SPI over UART:
+it now always picks UART (see `cmd_patch_uart`). Use the .hex from the zip: its .bin is not a flat flash image.
 
 ## Fan 1 always on
 

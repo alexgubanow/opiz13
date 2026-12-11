@@ -712,6 +712,12 @@ void cmd_verify(CcDebug& cc, const std::string& path) {
 // Same length, so nothing else moves. Checked against Koenkk CC2530_DEFAULT_20211115
 // (Z-Stack Home 1.2): nothing else writes PERCFG or claims P1.4/P1.5. Flow control
 // stays off (the image sets U0UCR = 0x02), so P1.2/P1.3 (CTS/RTS at location 2) aren't used.
+//
+// It also forces the UART transport. At boot ZNP reads P2.0 (CFG1) into its config:
+// high = SPI, low = UART. P2.0 is E18 pin 5, unconnected, and the internal pull-up makes
+// it read high, so the stock image boots in SPI mode and ignores the UART:
+//   A2 A0 E4 33 90 03 91 F0   MOV C,P2.0; CLR A; RLC A; MOV DPTR,#0391h; MOVX @DPTR,A
+//   -> C3 00 ...              CLR C; NOP  (config stored as 0 = UART)
 void cmd_patch_uart(const std::string& in, const std::string& out) {
     Image img = load_image(in);
     const std::array<uint8_t, 6> from = {0x53, 0xF1, 0xFE, 0x43, 0xF3, 0x0C};
@@ -726,6 +732,17 @@ void cmd_patch_uart(const std::string& in, const std::string& out) {
         std::copy(to.begin(), to.end(), img.data.begin() + a);
         std::printf("  patched UART init at %s\n", hex5(a).c_str());
     }
+    const std::array<uint8_t, 8> cfg = {0xA2, 0xA0, 0xE4, 0x33, 0x90, 0x03, 0x91, 0xF0};
+    std::vector<uint32_t> cfg_hits;
+    for (uint32_t a = 0; a + cfg.size() <= FLASH_SIZE; ++a)
+        if (std::equal(cfg.begin(), cfg.end(), img.data.begin() + a)) cfg_hits.push_back(a);
+    if (cfg_hits.size() != 1)
+        throw std::runtime_error("expected the P2.0 transport select once, found it " +
+                                 std::to_string(cfg_hits.size()) + " times");
+    img.data[cfg_hits[0]] = 0xC3;       // CLR C
+    img.data[cfg_hits[0] + 1] = 0x00;   // NOP
+    std::printf("  forced UART transport (P2.0 read) at %s\n", hex5(cfg_hits[0]).c_str());
+
     std::ofstream f(out, std::ios::binary);
     f.write(reinterpret_cast<const char*>(img.data.data()), FLASH_SIZE);
     if (!f) throw std::runtime_error("can't write " + out);
