@@ -704,6 +704,34 @@ void cmd_verify(CcDebug& cc, const std::string& path) {
                                                      : "Flash does NOT match.\n");
 }
 
+// Moves Z-Stack ZNP's UART from USART0 location 1 (P0.2 RX, P0.3 TX) to location 2
+// (P1.4 RX, P1.5 TX), where the E18 brings its UART out. The image configures the
+// UART in two places, each with the same two instructions:
+//   53 F1 FE   ANL PERCFG,#0xFE   (U0CFG = 0: location 1)  ->  43 F1 01   ORL PERCFG,#0x01
+//   43 F3 0C   ORL P0SEL,#0x0C    (P0.2, P0.3 peripheral)  ->  43 F4 30   ORL P1SEL,#0x30
+// Same length, so nothing else moves. Checked against Koenkk CC2530_DEFAULT_20211115
+// (Z-Stack Home 1.2): nothing else writes PERCFG or claims P1.4/P1.5. Flow control
+// stays off (the image sets U0UCR = 0x02), so P1.2/P1.3 (CTS/RTS at location 2) aren't used.
+void cmd_patch_uart(const std::string& in, const std::string& out) {
+    Image img = load_image(in);
+    const std::array<uint8_t, 6> from = {0x53, 0xF1, 0xFE, 0x43, 0xF3, 0x0C};
+    const std::array<uint8_t, 6> to = {0x43, 0xF1, 0x01, 0x43, 0xF4, 0x30};
+    std::vector<uint32_t> hits;
+    for (uint32_t a = 0; a + from.size() <= FLASH_SIZE; ++a)
+        if (std::equal(from.begin(), from.end(), img.data.begin() + a)) hits.push_back(a);
+    if (hits.size() != 2)
+        throw std::runtime_error("expected the UART init sequence twice, found it " +
+                                 std::to_string(hits.size()) + " times: not an image this patch knows");
+    for (uint32_t a : hits) {
+        std::copy(to.begin(), to.end(), img.data.begin() + a);
+        std::printf("  patched UART init at %s\n", hex5(a).c_str());
+    }
+    std::ofstream f(out, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(img.data.data()), FLASH_SIZE);
+    if (!f) throw std::runtime_error("can't write " + out);
+    std::printf("Wrote %s (256 KB flash image, UART0 on P1.4 RX / P1.5 TX).\n", out.c_str());
+}
+
 void usage() {
     std::cout <<
         "opiz13-ccflash: program the E18 (CC2530) through its debug pins\n"
@@ -715,7 +743,10 @@ void usage() {
         "  read FILE.bin      back up the whole 256 KB flash\n"
         "  erase              chip erase (also clears the debug lock)\n"
         "  write FILE [--force]  erase, program, verify (.hex Intel HEX or raw .bin)\n"
-        "  verify FILE        compare flash with an image\n";
+        "  verify FILE        compare flash with an image\n"
+        "\n"
+        "  patch-uart IN.hex OUT.bin   move Z-Stack ZNP's UART to P1.4/P1.5 (E18 pins 11/10);\n"
+        "                              no hardware needed\n";
 }
 
 int main(int argc, char** argv) {
@@ -737,6 +768,10 @@ int main(int argc, char** argv) {
         return args[n];
     };
     try {
+        if (cmd == "patch-uart") {
+            cmd_patch_uart(need(1), need(2));
+            return 0;
+        }
         // Check arguments and files before touching the hardware.
         if (cmd == "write" || cmd == "verify") load_image(need(1));
         else if (cmd == "read") need(1);

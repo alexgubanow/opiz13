@@ -139,7 +139,19 @@ is off and high once it's on, so the reset wire can stay fitted.
 
 Standard CC2530 Z-Stack ZNP images use UART0 on P0.2 (RX) / P0.3 (TX), module pins
 21 / 20. The face board wires the E18's P1.4 / P1.5 (pins 11 / 10), where Ebyte's
-firmware talks. A stock ZNP image is silent on UART5 until those two lines move.
+firmware talks. `patch-uart` moves the image's UART there instead (USART0 location 2),
+so the board needs no change:
+
+```sh
+# Koenkk Z-Stack-firmware: coordinator/Z-Stack_Home_1.2/bin/default/CC2530_DEFAULT_20211115.zip
+unzip CC2530_DEFAULT_20211115.zip
+./build/opiz13-ccflash patch-uart CC2530ZNP-Prod.hex znp-e18.bin
+sudo ./build/opiz13-ccflash write znp-e18.bin
+sudo ./build/opiz13-bench e18 ping
+```
+
+The patch changes 4 bytes in each of the image's two UART init routines (see
+`cmd_patch_uart`). Use the .hex from the zip: its .bin is not a flat flash image.
 
 ## Fan 1 always on
 
