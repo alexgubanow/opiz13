@@ -140,20 +140,24 @@ is off and high once it's on, so the reset wire can stay fitted.
 
 Standard CC2530 Z-Stack ZNP images use UART0 on P0.2 (RX) / P0.3 (TX), module pins
 21 / 20. The face board wires the E18's P1.4 / P1.5 (pins 11 / 10), where Ebyte's
-firmware talks. `patch-uart` moves the image's UART there instead (USART0 location 2),
+firmware talks. `patch-e18` moves the image's UART there instead (USART0 location 2),
 so the board needs no change:
 
 ```sh
 # Koenkk Z-Stack-firmware: coordinator/Z-Stack_Home_1.2/bin/default/CC2530_DEFAULT_20211115.zip
 unzip CC2530_DEFAULT_20211115.zip
-./build/opiz13-ccflash patch-uart CC2530ZNP-Prod.hex znp-e18.bin
+./build/opiz13-ccflash patch-e18 CC2530ZNP-Prod.hex znp-e18.bin
 sudo ./build/opiz13-ccflash write znp-e18.bin
 sudo ./build/opiz13-bench e18 ping
 ```
 
 The patch changes 4 bytes in each of the image's two UART init routines, and 2 bytes
 at boot that read P2.0 (E18 pin 5, unconnected, pulled high) to choose SPI over UART:
-it now always picks UART (see `cmd_patch_uart`). Use the .hex from the zip: its .bin is not a flat flash image.
+it now always picks UART (see `patch_uart`). It also points the application's reset vector
+at a 23-byte stub that routes radio signals to the E18 LEDs before Z-Stack starts:
+LED6 RUN = synthesizer lock (radio up), LED7 NWK = frames on air (see `patch_leds`).
+Pick other signals with `--run` / `--nwk`; `radioleds` tries them live through the debug
+port first. Use the .hex from the zip: its .bin is not a flat flash image.
 
 ## Fan 1 always on
 

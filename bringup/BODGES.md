@@ -148,17 +148,19 @@ destroys Ebyte's firmware for good; the lock means it can't be backed up.
 2. Get Koenkk's `CC2530_DEFAULT_20211115.zip` (github.com/Koenkk/Z-Stack-firmware,
    `coordinator/Z-Stack_Home_1.2/bin/default`; the plain CC2530 build, not
    CC2591/CC2592) and unzip it. Use the `.hex`: the zip's `.bin` is not a flat flash image.
-3. `./build/opiz13-ccflash patch-uart CC2530ZNP-Prod.hex znp-e18.bin` moves the UART to
-   the E18's P1.4/P1.5 and forces UART over SPI (10 bytes changed). It must report three
-   patched sites.
+3. `./build/opiz13-ccflash patch-e18 CC2530ZNP-Prod.hex znp-e18.bin` moves the UART to
+   the E18's P1.4/P1.5, forces UART over SPI, and sets the E18 LEDs at every reset:
+   LED6 RUN = radio up (synthesizer lock), LED7 NWK = frames on air. It must report three
+   UART sites and the LED stub.
 4. `sudo ./build/opiz13-ccflash id` must show chip ID 0xA5, then
    `sudo ./build/opiz13-ccflash write znp-e18.bin` erases, programs and verifies
    (about 100 s).
-5. Remove the DC and DD wires (keep them while trying `radioleds`, which needs the
-   debug port).
+5. Remove the DC and DD wires (`opiz13-ccflash radioleds`, which tries other LED
+   signals live, needs them back).
 
 Check: `sudo ./build/opiz13-bench e18 ping` sends 0xEF to leave TI's serial bootloader,
-then shows `Z-Stack: ... version 2.6.3, build 20211115`. If it stays silent,
+then shows `Z-Stack: ... version 2.6.3, build 20211115`, and LED6 RUN lights once Z-Stack
+is up. If it stays silent,
 `opiz13-ccflash uarttest` drives the UART by hand to split wiring from firmware.
 
 ## Final inspection

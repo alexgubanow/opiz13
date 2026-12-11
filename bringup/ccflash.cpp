@@ -726,8 +726,7 @@ void cmd_verify(CcDebug& cc, const std::string& path) {
 // it read high, so the stock image boots in SPI mode and ignores the UART:
 //   A2 A0 E4 33 90 03 91 F0   MOV C,P2.0; CLR A; RLC A; MOV DPTR,#0391h; MOVX @DPTR,A
 //   -> C3 00 ...              CLR C; NOP  (config stored as 0 = UART)
-void cmd_patch_uart(const std::string& in, const std::string& out) {
-    Image img = load_image(in);
+void patch_uart(Image& img) {
     const std::array<uint8_t, 6> from = {0x53, 0xF1, 0xFE, 0x43, 0xF3, 0x0C};
     const std::array<uint8_t, 6> to = {0x43, 0xF1, 0x01, 0x43, 0xF4, 0x30};
     std::vector<uint32_t> hits;
@@ -750,11 +749,6 @@ void cmd_patch_uart(const std::string& in, const std::string& out) {
     img.data[cfg_hits[0]] = 0xC3;       // CLR C
     img.data[cfg_hits[0] + 1] = 0x00;   // NOP
     std::printf("  forced UART transport (P2.0 read) at %s\n", hex5(cfg_hits[0]).c_str());
-
-    std::ofstream f(out, std::ios::binary);
-    f.write(reinterpret_cast<const char*>(img.data.data()), FLASH_SIZE);
-    if (!f) throw std::runtime_error("can't write " + out);
-    std::printf("Wrote %s (256 KB flash image, UART0 on P1.4 RX / P1.5 TX).\n", out.c_str());
 }
 
 // Lets the firmware run, stops it and dumps what it set up. Shows whether it runs
@@ -992,6 +986,55 @@ void cmd_radioleds(CcDebug& cc, const ObsSignal& run, const ObsSignal& nwk) {
     }
 }
 
+// Makes the E18's RUN/NWK radio LEDs permanent: Z-Stack itself writes the four
+// observation registers at every reset, so no debug wires are needed afterwards.
+//
+// The application's reset vector at 0x2000 (TI's serial bootloader jumps there) is
+// LJMP to the C startup. It now jumps to a 23-byte stub in the erased part of the
+// vector table at 0x2006, which writes the registers using only A and DPTR (before
+// the C startup has set anything up) and then jumps on to the C startup. The stub
+// covers the slots of interrupt vectors 0x0B, 0x13, 0x1B (ADC, URX0, URX1); the
+// image has no handlers there (all 0xFF), so it never enables those interrupts.
+// Nothing else in the image writes RFC_OBS_CTRLn or OBSSELn.
+void patch_leds(Image& img, const ObsSignal& run, const ObsSignal& nwk) {
+    constexpr uint32_t VEC = 0x2000, STUB = 0x2006;
+    if (img.data[VEC] != 0x02) throw std::runtime_error("no LJMP at the application reset vector 0x2000");
+    const uint8_t start_hi = img.data[VEC + 1], start_lo = img.data[VEC + 2];
+    const std::vector<uint8_t> stub = {
+        0x90, 0x61, 0xEB,           // MOV DPTR,#RFC_OBS_CTRL0
+        0x74, run.code,             // MOV A,#run signal
+        0xF0,                       // MOVX @DPTR,A
+        0xA3,                       // INC DPTR (RFC_OBS_CTRL1)
+        0x74, nwk.code,             // MOV A,#nwk signal
+        0xF0,                       // MOVX @DPTR,A
+        0x90, 0x62, 0x45,           // MOV DPTR,#OBSSEL2 (P1.2, LED7 NWK)
+        0x74, 0xFC,                 // MOV A,#0xFC (observation output 1)
+        0xF0,                       // MOVX @DPTR,A
+        0xA3,                       // INC DPTR (OBSSEL3, P1.3, LED6 RUN)
+        0x74, 0xFB,                 // MOV A,#0xFB (observation output 0)
+        0xF0,                       // MOVX @DPTR,A
+        0x02, start_hi, start_lo,   // LJMP to the C startup
+    };
+    if (!blank(&img.data[STUB], stub.size()))
+        throw std::runtime_error("vector table gap at 0x2006 is not empty: not an image this patch knows");
+    std::copy(stub.begin(), stub.end(), img.data.begin() + STUB);
+    img.data[VEC + 1] = STUB >> 8;
+    img.data[VEC + 2] = STUB & 0xFF;
+    std::printf("  radio LEDs at reset (stub at 0x%04X, then 0x%02X%02X): RUN = %s, NWK = %s\n", STUB,
+                start_hi, start_lo, run.what, nwk.what);
+}
+
+void cmd_patch_e18(const std::string& in, const std::string& out, const ObsSignal& run,
+                   const ObsSignal& nwk) {
+    Image img = load_image(in);
+    patch_uart(img);
+    patch_leds(img, run, nwk);
+    std::ofstream f(out, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(img.data.data()), FLASH_SIZE);
+    if (!f) throw std::runtime_error("can't write " + out);
+    std::printf("Wrote %s (256 KB flash image for the E18).\n", out.c_str());
+}
+
 void usage() {
     std::cout <<
         "opiz13-ccflash: program the E18 (CC2530) through its debug pins\n"
@@ -1007,12 +1050,14 @@ void usage() {
         "  inspect [SECONDS]  run the firmware, stop it, dump clock/UART registers\n"
         "  uarttest           drive the E18 UART by hand from the debug port (TX and RX)\n"
         "  radioleds [--run SIG] [--nwk SIG]\n"
-        "                     route radio signals to E18 LED6 RUN (default tx) and LED7 NWK\n"
+        "                     route radio signals to E18 LED6 RUN (default lock) and LED7 NWK\n"
         "                     (default sfd), then scan in a loop. SIG: tx rx sfd lock busy\n"
         "                     fifop done rssi\n"
         "\n"
-        "  patch-uart IN.hex OUT.bin   move Z-Stack ZNP's UART to P1.4/P1.5 (E18 pins 11/10);\n"
-        "                              no hardware needed\n";
+        "  patch-e18 IN.hex OUT.bin [--run SIG] [--nwk SIG]\n"
+        "                     Z-Stack ZNP image for the E18: UART on P1.4/P1.5, UART forced over\n"
+        "                     SPI, radio LEDs set at reset (default RUN lock, NWK sfd).\n"
+        "                     No hardware needed. patch-uart is the old name.\n";
 }
 
 int main(int argc, char** argv) {
@@ -1028,7 +1073,7 @@ int main(int argc, char** argv) {
     };
     std::string run_sig, nwk_sig;
     try {
-        run_sig = take_opt("--run", "tx");
+        run_sig = take_opt("--run", "lock");
         nwk_sig = take_opt("--nwk", "sfd");
         obs_signal(run_sig);
         obs_signal(nwk_sig);
@@ -1052,8 +1097,8 @@ int main(int argc, char** argv) {
         return args[n];
     };
     try {
-        if (cmd == "patch-uart") {
-            cmd_patch_uart(need(1), need(2));
+        if (cmd == "patch-e18" || cmd == "patch-uart") {
+            cmd_patch_e18(need(1), need(2), obs_signal(run_sig), obs_signal(nwk_sig));
             return 0;
         }
         // Check arguments and files before touching the hardware.
