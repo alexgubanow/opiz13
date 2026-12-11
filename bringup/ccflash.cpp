@@ -667,9 +667,17 @@ void cmd_write(CcDebug& cc, const std::string& path, bool force) {
     std::printf("%s: %zu KB to program (%zu x 1 KB), top 0x%05X\n", path.c_str(), chunks.size(),
                 chunks.size(), img.top);
     if (chunks.empty()) throw std::runtime_error("image is empty");
-    if (!blank(&img.data[LOCK_BITS], 16) && !force)
-        throw std::runtime_error("image sets lock bits (last 16 bytes); that would lock the chip. "
+    // Lock bits: 16 bytes at the end of flash. Bit 7 of the last byte is DBGLOCK
+    // (0 = debug interface locked); the rest are page write-protect bits that only
+    // stop the firmware itself from rewriting those pages. A chip erase clears all.
+    if (!(img.data[FLASH_SIZE - 1] & 0x80) && !force)
+        throw std::runtime_error("image sets DBGLOCK: the chip could not be read back or verified. "
                                  "--force to write anyway");
+    if (!blank(&img.data[LOCK_BITS], 15) || img.data[FLASH_SIZE - 1] != 0xFF) {
+        std::printf("  image sets page write-protect lock bits:");
+        for (uint32_t i = 0; i < 16; ++i) std::printf(" %02X", img.data[LOCK_BITS + i]);
+        std::printf(" (normal for Z-Stack; erase clears them)\n");
+    }
 
     connect(cc);
     erase(cc);
