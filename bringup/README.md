@@ -114,6 +114,33 @@ from 3V3_E18 in the TX line to the E18: cut the trace after the CN8/U4 tap, A = 
 B = VCC, Y = E18 RX, 100 nF on VCC. Unpowered, the gate blocks both ways; powered, it
 passes TX straight through.
 
+## Flashing the E18 (opiz13-ccflash)
+
+The CC2530 has no ROM bootloader, so new firmware goes in through its debug pins.
+`opiz13-ccflash` bit-bangs the debug protocol (TI SWRA410) from the Orange Pi. Three
+temporary wires:
+
+| E18 pin | CC2530 | Header | Line it borrows |
+| --- | --- | --- | --- |
+| 3 | P2.2, DC (debug clock) | 15 | PC8, OLED DC |
+| 4 | P2.1, DD (debug data) | 21 | PH8, button (10k pull-down) |
+| 24 | RESET_N | 18 | PC14, OLED reset |
+
+```sh
+sudo ./opiz13-ccflash id                  # chip ID 0xA5 = CC2530, debug lock, IEEE address
+sudo ./opiz13-ccflash read ebyte.bin      # back up Ebyte's firmware first
+sudo ./opiz13-ccflash write image.hex     # chip erase, program, verify
+sudo ./opiz13-ccflash write ebyte.bin     # restore the backup
+```
+
+It powers the rail and the E18 itself and switches both off at the end, then releases
+the three lines as inputs. `opiz13-bench e18 ...` now also drives PC14 low while the E18
+is off and high once it's on, so the reset wire can stay fitted.
+
+Standard CC2530 Z-Stack ZNP images use UART0 on P0.2 (RX) / P0.3 (TX), module pins
+21 / 20. The face board wires the E18's P1.4 / P1.5 (pins 11 / 10), where Ebyte's
+firmware talks. A stock ZNP image is silent on UART5 until those two lines move.
+
 ## Fan 1 always on
 
 The fan stage is an AP2302B low-side MOSFET, gate on PC5 (header 13) with R6 10k to GND,
