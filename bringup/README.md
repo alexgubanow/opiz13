@@ -1,6 +1,7 @@
 # Bench bring-up
 
-Userspace tests for the face board after the bodges, before any driver exists.
+Userspace tests for the face board after the bodges ([BODGES.md](BODGES.md)), before any
+driver exists.
 Run them on the Orange Pi itself.
 
 ## Setup

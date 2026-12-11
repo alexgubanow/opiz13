@@ -1,0 +1,176 @@
+# OPiZ13 face board: bodge manual
+
+Seven bodges per unit (six on the face board, one on the Orange Pi), then the E18
+firmware flash, done in this order: later steps rely on earlier ones (step 2 needs the
+595 on 5 V, step 5 taps the same TX point as step 4). After each step, run its check
+with `opiz13-bench` (see [README.md](README.md)) before moving on. Pin numbers are from
+schematic OPIzero2_z_1 rev 1.0 (`pcb/schematic_OPIzero2_z_1.pdf`).
+
+Rework is done by cutting traces right at the pin, never by lifting pins or pads.
+
+**Parts per board:** 1× SN74LVC1G08 (SOT-23-5), 2× 100 nF, 1× 10k, 2× 24k (Orange Pi,
+step 7), 1× push button with a 2-pin plug for the RST connector, thin wire (30 AWG),
+Kapton tape, glue for the dead-bugged gate. Step 8 needs three temporary wires.
+Spares: SN74LVC1G240 for U3/U4/U5.
+
+## Pinouts you will need
+
+| Part | Pins |
+| --- | --- |
+| 74AHCT595 (16-pin) | 1 Q1 · 2 Q2 · 3 Q3 · 4 Q4 · 5 Q5 · 6 Q6 · 7 Q7 · 8 GND · 9 Q7S · 10 MR# · 11 SHCP · 12 STCP · 13 OE# · 14 DS · 15 Q0 · 16 VCC |
+| SN74LVC1G240 (U4, SOT-23-5) | 1 OE# (GND) · 2 A · 3 GND · 4 Y · 5 VCC |
+| SN74LVC1G08 (SOT-23-5) | 1 A · 2 B · 3 GND · 4 Y · 5 VCC (check your reel's datasheet) |
+| E18-MS1 | 1 GND · 2 VCC (3V3_E18) · 3 P2.2 debug clock · 4 P2.1 debug data · 10 P1.5 = its TX (UART5_RX) · 11 P1.4 = its RX (UART5_TX) · 12 P1.3 LED6 RUN · 13 P1.2 LED7 NWK · 24 RESET |
+| BMP280 module header | 1 VCC (3V3_BMP280) · 2 GND · 3 SCL · 4 SDA · 5 CSB · 6 SDO |
+| Orange Pi header | 1, 17 Pi 3.3 V (unused by the board) · 2, 4 5 V · 8 UART5_TX · 10 UART5_RX · 11 PC6 · 15 PC8 · 18 PC14 · 21 SPI1 MISO (PH8) |
+
+## 1. 595 onto 5 V
+
+Why: the 74AHCT595 is specified for 4.5–5.5 V only, and it sits on 3V3. At 5 V its TTL
+inputs still read the 3.3 V SPI lines, and Q7S comes out at 5 V for step 2.
+
+1. Cut the trace from **595 pin 16 (VCC)** to 3V3, right at the pin. The far side stays on 3V3.
+2. Wire pin 16 to 5 V (Orange Pi header pin 2 or 4).
+3. Solder a 100 nF from pin 16 to pin 8 (GND), right on the chip.
+4. Cut the trace from **595 pin 2 (Q2, E18_RST)** right at the pin, so Q2 drives nothing.
+   At 5 V it would overdrive the CC2530's 3.3 V RESET pin; R19 keeps RESET pulled up,
+   and the driver resets the E18 by power-cycling it.
+
+Check: pin 16 reads 5 V. `sudo ./build/opiz13-bench modules` lights LED5, LED11, LED12
+one at a time.
+
+## 2. Status LEDs from the 595's Q7S
+
+Why: hardware timing for the WS2816B chain with no interrupts disabled, at 5 V levels.
+Q7S repeats the SPI1 MOSI stream 8 clocks late; MR# held low keeps it quiet so OLED
+traffic never reaches the LEDs.
+
+1. Cut the WS_DI trace between header pin 11 and the first LED (LED_WIFI DI). Check
+   with a meter that they no longer connect.
+2. Wire 595 pin 9 (Q7S) to LED_WIFI DI.
+3. Cut the trace from **595 pin 10 (MR#)** to 3V3, right at the pin.
+4. Wire pin 10 to header pin 11 (PC6), and solder a 10k from pin 10 to pin 8 (GND) so
+   the gate stays shut at boot.
+
+Check: `leds walk` lights one LED at a time in order WIFI → RAM. `gate` keeps them
+steady through 5 s of OLED and 595 traffic. Optional: `scope` at pin 9 shows clean
+5 V pulses.
+
+## 3. Button on SPI1 MISO
+
+Why: the board has no input to the CPU. Nothing on the board uses MISO (the OLED and
+the 595 only listen), so header pin 21 (PH8) is free. Gives the interrupt lab and a
+boot-mode key.
+
+1. Wire CN7 pin 2 (SPI1 MISO) to RST connector pin 2 (it already has R13, 10k to GND).
+2. Wire RST connector pin 1 to header pin 17 (the Pi's own 3.3 V, so the button works
+   with the face board rail off).
+3. Plug the button into the RST connector.
+
+Check: `button` shows one rise and one fall per press (a short burst = bounce, fine).
+
+## 4. UART activity LED onto TX
+
+Why: U4 inverts UART5_RX onto LED9. RX floats low when nothing drives it, so LED9
+stayed lit. TX idles high, so on TX the LED is dark at idle and blinks on every byte
+the Pi sends, CN8 debug output included.
+
+1. Cut the trace from **U4 pin 2 (A)** to UART5_RX, right at the pin. It is the middle
+   pin and both neighbours are GND, so keep the cut clear of them. The far side stays
+   on UART5_RX.
+2. Wire pin 2 to **header pin 8 (UART5_TX)**. Use header pin 8, not CN8: it is certainly
+   on the Pi side of the cut in step 5.
+
+Check: power off first. U4 pin 2 beeps to header pin 8 and does **not** beep to header
+pin 10. Then, with the UART5 overlay loaded and `sudo opiz13-bench --keep 595 0x00`
+(rail on, E18 and sensors off), header pin 8 reads 3.3 V and LED9 is dark;
+`echo hello | sudo tee /dev/ttyS1` makes it blink. Keep the E18 off for this: switched
+on, it answers on RX and an LED still wired to RX blinks too.
+
+## 5. Isolate the E18's RX with a SN74LVC1G08
+
+Why: UART5 TX idles high from the Pi's own 3.3 V and back-powers a switched-off E18
+through its RX pin (and the 3V3 rail through Q1's body diode). The '1G08 has partial
+power-down (Ioff) and 5.5 V-tolerant inputs: unpowered it blocks both ways, powered it
+passes TX through.
+
+1. Cut the UART5_TX trace right at E18 pin 11. Check with a meter: pin 11 must no
+   longer connect to header pin 8.
+2. Glue the '1G08 upside down next to the E18 and wire it:
+   - 5 VCC → 3V3_E18 (E18 pin 2), with 100 nF from pin 5 to pin 3 at the chip.
+   - 3 GND → E18 pin 1.
+   - 1 A → header pin 8 (UART5_TX, same point as step 4).
+   - 2 B → pin 5 (tied high, so the gate is a plain buffer).
+   - 4 Y → E18 pin 11.
+
+Check: with the UART5 overlay loaded, `sudo ./build/opiz13-bench e18 check`. Switched
+off, the E18 must not answer AT, LED5 stays dark and 3V3_E18 reads about 0 V (the tool
+pauses for the meter). Switched on, it prints `No network` at boot and answers AT. This
+check needs Ebyte's firmware: after step 8, use `e18 ping` instead.
+
+## 6. BMP280 module orientation
+
+Why: a module fitted mirrored puts its pins on the wrong header pads: the BMP280 never
+answers, and it can hold the whole I2C3 bus low (every scan crawls, the CCS811
+disappears too). CSB and SDO stay unconnected as in the schematic: with the module the
+right way round it answers on I2C (verified on board 1).
+
+1. Check the module's silkscreen against the header: 1 VCC, 2 GND, 3 SCL, 4 SDA, 5 CSB, 6 SDO.
+2. If it is mirrored, desolder it and refit it the right way round. No jumpers needed.
+
+Check: `--keep 595 0x18` then `sudo i2cdetect -y 1` answers fast with 0x5a and 0x77
+(or 0x76). `sensors` prints temperature, pressure, eCO2 and TVOC.
+
+## 7. Orange Pi: weaken the I2C3 pull-ups (R151, R152 to 24k)
+
+Why: the Orange Pi Zero 2 has its own pull-ups on header pins 3 and 5 (I2C3), always on.
+With the modules switched off they held the bus at about 2.2 V and fed the BMP280
+module through its pull-ups, so 3V3_BMP280 sat at 2.2 V and LED11 glowed. The H616
+pins have no pull enabled (checked in pinconf), so it is these resistors.
+
+1. On the **Orange Pi**, not the face board: replace **R151 and R152** with **24k**,
+   next to header pin 1. Removed outright, the bus floats while both sensors are off
+   and LED10 (I2C activity) glows; 24k holds it high and the sensors still work
+   (checked on board 1).
+
+Check: with all modules off (`--keep 595 0x00`), SDA and SCL read about 3.3 V and LED10
+(I2C activity) is dark. `sensors` still reads both modules.
+
+## 8. E18 firmware: Z-Stack ZNP coordinator
+
+Why: Ebyte's firmware is debug-locked and has no usable host protocol. Z-Stack ZNP
+turns the E18 into a Zigbee coordinator the Pi drives over UART5 (TI MT protocol). The
+CC2530 has no ROM bootloader, so the first flash goes through its debug pins. Erasing
+destroys Ebyte's firmware for good; the lock means it can't be backed up.
+
+1. Fit three temporary wires: E18 pin 3 (P2.2, DC) to header 15, E18 pin 4 (P2.1, DD)
+   to header 21, E18 pin 24 (RESET) to header 18. The reset wire can stay.
+2. Get Koenkk's `CC2530_DEFAULT_20211115.zip` (github.com/Koenkk/Z-Stack-firmware,
+   `coordinator/Z-Stack_Home_1.2/bin/default`; the plain CC2530 build, not
+   CC2591/CC2592) and unzip it. Use the `.hex`: the zip's `.bin` is not a flat flash image.
+3. `./build/opiz13-ccflash patch-uart CC2530ZNP-Prod.hex znp-e18.bin` moves the UART to
+   the E18's P1.4/P1.5 and forces UART over SPI (10 bytes changed). It must report three
+   patched sites.
+4. `sudo ./build/opiz13-ccflash id` must show chip ID 0xA5, then
+   `sudo ./build/opiz13-ccflash write znp-e18.bin` erases, programs and verifies
+   (about 100 s).
+5. Remove the DC and DD wires (keep them while trying `radioleds`, which needs the
+   debug port).
+
+Check: `sudo ./build/opiz13-bench e18 ping` sends 0xEF to leave TI's serial bootloader,
+then shows `Z-Stack: ... version 2.6.3, build 20211115`. If it stays silent,
+`opiz13-ccflash uarttest` drives the UART by hand to split wiring from firmware.
+
+## Final inspection
+
+- LED12 (CCS811 power) dark while the CCS811 answers: reflow R25. Board 1 had a cold
+  joint there. Measure each node to GND to find an open: all at 3.3 V = open to GND;
+  R25 input at 0 V = open before R25.
+- Run the full set once more: `modules`, `leds walk`, `gate`, `oled`, `button`,
+  `buzz 1`, `buzz 2`, `fan 1`, `fan 2`, `sensors`, `e18 ping`.
+
+**Not worth bodging:** hardware PWM for the buzzers or fans (the only PWM-capable header
+pins are UART5's), and wiring out the unused 595 outputs Q0, Q5–Q7 (optional, four more
+outputs for the gpiochip lab).
+
+Progress per board is tracked in the plan doc, not here.
