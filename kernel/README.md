@@ -6,7 +6,7 @@ Our drivers and the device tree overlays that bind them. Drivers are GPL-2.0-onl
 | Path | What it is |
 | --- | --- |
 | `drivers/opiz13-oled/` | DRM driver for the 1.3" SH1106 OLED on SPI1 CS1: `/dev/dri/card*`, `/dev/fb0`, contrast in `/sys/class/backlight` |
-| `dts/opiz13-oled.dts` | First-stage overlay: 3V3 rail as a regulator, SPI1, the OLED on CS1 |
+| `dts/opiz13-oled.dts` | First-stage overlay: 3V3 rail as a regulator, SPI1, the OLED on CS1, a spidev for the 595 on CS0 (until `opiz13-595`) |
 
 More drivers follow (`opiz13-pwr`, `leds-opiz13`, `opiz13-fan`, `opiz13-tone`,
 `opiz13-595`), and the overlay grows with them.

@@ -1,0 +1,12 @@
+[Unit]
+Description=OPiZ13 status daemon (OLED dashboard)
+After=systemd-modules-load.service network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/opiz13d
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

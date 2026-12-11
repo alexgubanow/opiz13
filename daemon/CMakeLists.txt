@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.20)
+project(opiz13d LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_executable(opiz13d
+  src/main.cpp
+  src/board.cpp
+  src/display.cpp
+  src/sensors.cpp
+  src/sysinfo.cpp
+  src/pages.cpp)
+target_compile_options(opiz13d PRIVATE -Wall -Wextra -Wpedantic)
+# Fallback font location: the repo's image/fonts, for running from a checkout.
+target_compile_definitions(opiz13d PRIVATE
+  OPIZ13_FONT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../image/fonts")
+
+include(GNUInstallDirs)
+install(TARGETS opiz13d)
+install(FILES ../image/fonts/opiz13-6x8.psf DESTINATION share/opiz13)
+install(FILES opiz13d.service DESTINATION lib/systemd/system)
+
+# Off-board preview of the pages (sample data -> PBM images). Not installed.
+add_executable(opiz13d-preview tools/preview.cpp src/pages.cpp src/display.cpp)
+target_compile_options(opiz13d-preview PRIVATE -Wall -Wextra -Wpedantic)

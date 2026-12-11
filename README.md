@@ -26,12 +26,14 @@ status LEDs, plus an SPI OLED and two USB ports behind the doors.
 | `hardware/case/` | Case: `stl/` ready to print, `cad/` STEP and Fusion 360 sources |
 | `hardware/PINOUT.md` | Every pin, bus and signal the software uses |
 | `bringup/` | `opiz13-bench` and `opiz13-ccflash` (C++), bench overlays, [bodge manual](bringup/BODGES.md) |
+| `kernel/` | Our drivers (`opiz13-oled` so far) and their device tree overlay |
+| `daemon/` | `opiz13d`, the status daemon: OLED dashboard (C++) |
+| `image/` | Armbian build config for the SD card image, console fonts for the OLED |
 | `labs/archaeology/` | The v1 kernel module, frozen: its bugs become "find the bug" labs |
 | `docs/` | Photos |
 
-Coming with the next milestones: `kernel/` (device tree overlays and our drivers),
-`lib/`, `daemon/` (opiz13d), `selector/` (boot menu), `image/`, `provision/`, and the
-rest of `labs/`.
+Coming with the next milestones: the other drivers, `lib/`, `selector/` (boot menu),
+`provision/`, and the rest of `labs/`.
 
 ## Face board
 

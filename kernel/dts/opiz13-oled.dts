@@ -9,6 +9,9 @@
  *   plain GPIO for the button.
  * - OLED on CS1: SH1106, 32 MHz, DC = PC8 (header 15), reset = PC14
  *   (header 18, active low).
+ * - spidev on CS0: the 74AHCT595 (module power switches, LED chain), driven
+ *   from userspace by opiz13d and opiz13-bench until opiz13-595 exists. CS0
+ *   is not routed to a pin; MR# (PC6) and the latch (PC15) stay plain GPIOs.
  *
  * Replaces opiz13-bench-spi1: load one or the other, never both. GPIO flags
  * are numeric because armbian-add-overlay runs dtc without the C
@@ -56,6 +59,12 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "okay";
+
+			shift595: spidev@0 {
+				compatible = "rohm,dh2228fv";
+				reg = <0>;
+				spi-max-frequency = <10000000>;
+			};
 
 			oled@1 {
 				compatible = "opiz13,oled";
