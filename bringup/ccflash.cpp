@@ -897,15 +897,33 @@ void cmd_uarttest(CcDebug& cc) {
 // on P1.2, both active high: RUN shows our own transmissions, NWK every frame on air.
 // No CPU and no firmware change is needed: only registers.
 constexpr uint16_t RFC_OBS_CTRL0 = 0x61EB, RFC_OBS_CTRL1 = 0x61EC, OBSSEL2 = 0x6245, OBSSEL3 = 0x6246;
-constexpr uint8_t OBS_TX_ACTIVE = 0x10;   // high while transmitting
-constexpr uint8_t OBS_SFD_SYNC = 0x0F;    // high from start-of-frame to end of frame
-constexpr uint8_t OBS_RX_ACTIVE = 0x11;   // high while the receiver is on
+// Signals worth an LED (RFC_OBS_CTRL values; 0x40 inverts).
+struct ObsSignal { const char* name; uint8_t code; const char* what; };
+constexpr ObsSignal OBS_SIGNALS[] = {
+    {"tx", 0x10, "transmitting (tx_active)"},
+    {"rx", 0x11, "receiver on (rx_active)"},
+    {"sfd", 0x0F, "frame on air, start to end (sfd_sync)"},
+    {"lock", 0x19, "synthesizer locked: radio up (lock_status)"},
+    {"busy", 0x4E, "channel busy (sampled_cca, inverted)"},
+    {"fifop", 0x13, "received frame waiting for the CPU (ffctrl_fifop)"},
+    {"done", 0x14, "packet done (packet_done)"},
+    {"rssi", 0x0C, "RSSI valid (rssi_valid)"},
+};
 
-void setup_radio_leds(CcDebug& cc, uint8_t nwk_signal) {
-    cc.xwrite(RFC_OBS_CTRL0, {OBS_TX_ACTIVE});   // observation output 0: TX
-    cc.xwrite(RFC_OBS_CTRL1, {nwk_signal});      // observation output 1: frames / RX
-    cc.xwrite(OBSSEL3, {0xFB});                  // P1.3 (LED6 RUN) = output 0, TX
-    cc.xwrite(OBSSEL2, {0xFC});                  // P1.2 (LED7 NWK) = output 1, frames
+const ObsSignal& obs_signal(const std::string& name) {
+    for (const auto& s : OBS_SIGNALS)
+        if (name == s.name) return s;
+    std::string all;
+    for (const auto& s : OBS_SIGNALS) all += std::string(" ") + s.name;
+    throw std::invalid_argument("unknown signal \"" + name + "\"; one of:" + all);
+}
+
+void setup_radio_leds(CcDebug& cc, const ObsSignal& run, const ObsSignal& nwk) {
+    cc.xwrite(RFC_OBS_CTRL0, {run.code});   // observation output 0
+    cc.xwrite(RFC_OBS_CTRL1, {nwk.code});   // observation output 1
+    cc.xwrite(OBSSEL3, {0xFB});             // P1.3 (LED6 RUN) = output 0
+    cc.xwrite(OBSSEL2, {0xFC});             // P1.2 (LED7 NWK) = output 1
+    std::printf("LED6 RUN = %s\nLED7 NWK = %s\n", run.what, nwk.what);
     std::printf("Radio LEDs: RFC_OBS_CTRL0 0x%02X, CTRL1 0x%02X, OBSSEL2 0x%02X, OBSSEL3 0x%02X\n",
                 cc.xread1(RFC_OBS_CTRL0), cc.xread1(RFC_OBS_CTRL1), cc.xread1(OBSSEL2), cc.xread1(OBSSEL3));
 }
@@ -951,11 +969,11 @@ int print_frames(const std::vector<uint8_t>& rx) {
 
 // Sets up the radio LEDs, starts Z-Stack and runs a network scan so both LEDs
 // have something to show: beacon requests go out (RUN), beacons come back (NWK).
-void cmd_radioleds(CcDebug& cc, bool rx_active) {
+void cmd_radioleds(CcDebug& cc, const ObsSignal& run, const ObsSignal& nwk) {
     if (connect(cc) & ST_DEBUG_LOCKED) throw std::runtime_error("debug lock set");
     Tty tty(uart5_path());
     cc.wr_config(0x22);   // DMA not paused while in debug mode (Z-Stack's UART uses DMA)
-    setup_radio_leds(cc, rx_active ? OBS_RX_ACTIVE : OBS_SFD_SYNC);
+    setup_radio_leds(cc, run, nwk);
     cc.resume();
     tty.collect(300ms);
     tty.send(uint8_t{0xEF});   // leave TI's serial bootloader
@@ -963,8 +981,7 @@ void cmd_radioleds(CcDebug& cc, bool rx_active) {
     print_frames(tty.collect(1500ms));
 
     // ZDO_NWK_DISCOVERY_REQ: all 16 channels (11-26), scan duration 4 (~250 ms a channel).
-    std::cout << "Scanning channels 11-26 for networks (watch LED6 RUN = our TX, LED7 NWK = "
-              << (rx_active ? "receiver on" : "frames on air") << "):\n";
+    std::cout << "Scanning channels 11-26 for networks:\n";
     tty.send(mt_frame(0x25, 0x26, {0x00, 0xF8, 0xFF, 0x07, 0x04}));
     const int n = print_frames(tty.collect(6000ms));
     std::printf("%d beacon(s) heard.\n", n);
@@ -989,7 +1006,10 @@ void usage() {
         "  verify FILE        compare flash with an image\n"
         "  inspect [SECONDS]  run the firmware, stop it, dump clock/UART registers\n"
         "  uarttest           drive the E18 UART by hand from the debug port (TX and RX)\n"
-        "  radioleds [--rx]   E18 LED6 RUN = our TX, LED7 NWK = frames (--rx: receiver on), scan loop\n"
+        "  radioleds [--run SIG] [--nwk SIG]\n"
+        "                     route radio signals to E18 LED6 RUN (default tx) and LED7 NWK\n"
+        "                     (default sfd), then scan in a loop. SIG: tx rx sfd lock busy\n"
+        "                     fifop done rssi\n"
         "\n"
         "  patch-uart IN.hex OUT.bin   move Z-Stack ZNP's UART to P1.4/P1.5 (E18 pins 11/10);\n"
         "                              no hardware needed\n";
@@ -998,7 +1018,24 @@ void usage() {
 int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
     const bool force = std::erase(args, std::string("--force")) > 0;
-    const bool rx_flag = std::erase(args, std::string("--rx")) > 0;
+    auto take_opt = [&](const std::string& opt, const std::string& def) {
+        auto it = std::find(args.begin(), args.end(), opt);
+        if (it == args.end()) return def;
+        if (it + 1 == args.end()) throw std::invalid_argument(opt + " needs a signal name");
+        std::string v = *(it + 1);
+        args.erase(it, it + 2);
+        return v;
+    };
+    std::string run_sig, nwk_sig;
+    try {
+        run_sig = take_opt("--run", "tx");
+        nwk_sig = take_opt("--nwk", "sfd");
+        obs_signal(run_sig);
+        obs_signal(nwk_sig);
+    } catch (const std::exception& e) {
+        std::cerr << "opiz13-ccflash: " << e.what() << "\n";
+        return 1;
+    }
     if (args.empty() || args[0] == "-h" || args[0] == "--help") {
         usage();
         return args.empty() ? 1 : 0;
@@ -1036,7 +1073,7 @@ int main(int argc, char** argv) {
             else if (cmd == "write") cmd_write(cc, args[1], force);
             else if (cmd == "verify") cmd_verify(cc, args[1]);
             else if (cmd == "uarttest") cmd_uarttest(cc);
-            else if (cmd == "radioleds") cmd_radioleds(cc, rx_flag);
+            else if (cmd == "radioleds") cmd_radioleds(cc, obs_signal(run_sig), obs_signal(nwk_sig));
             else if (cmd == "inspect") cmd_inspect(cc, args.size() > 1 ? std::stoi(args[1]) : 2);
             cc.reset_run();
         }
