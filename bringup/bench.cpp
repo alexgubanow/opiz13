@@ -976,6 +976,61 @@ void cmd_e18_ping(const Options& o) {
                  "is silent (blank or non-UART firmware); otherwise it runs something else.\n";
 }
 
+// Network scan over UART5 only (no debug wires): starts Z-Stack, then runs ZDO
+// network discovery on channels 11-26 in a loop until Ctrl-C, printing each beacon.
+// With a patch-e18 image the E18 LEDs follow: RUN = radio up, NWK = frames on air.
+void cmd_e18_scan(const Options& o) {
+    const auto path = uart5_path();
+    Spi spi(PANEL_CS, o.speed);
+    auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}, {OLED_RST, false}});
+    Tty tty(path);
+    tty.baud(B115200);
+    uint8_t state = load_595();
+    write_595(g, spi, static_cast<uint8_t>(state & ~(1u << Q_E18_PWR)));
+    nap(500ms);
+    write_595(g, spi, static_cast<uint8_t>(state | (1u << Q_E18_PWR)));
+    g.set(OLED_RST, true);
+    tty.collect(300ms);
+    tty.send({0xEF});   // leave TI's serial bootloader
+    const auto boot = tty.collect(1500ms);
+    if (!mt_find(boot, 0x41, 0x80)) {
+        std::cout << "No Z-Stack reset indication after 0xEF: " << hexdump(boot)
+                  << "\nIs the E18 flashed with Z-Stack (BODGES.md step 8)?\n";
+        return;
+    }
+    std::cout << "Z-Stack up. Scanning channels 11-26 every ~6 s; Ctrl-C to stop.\n";
+    const auto req = mt_frame(0x25, 0x26, {0x00, 0xF8, 0xFF, 0x07, 0x04});   // ZDO_NWK_DISCOVERY_REQ
+    for (int round = 1; !g_stop; ++round) {
+        tty.send(req);
+        const auto rx = tty.collect(6000ms);
+        std::map<uint16_t, std::vector<std::string>> nets;   // PAN -> routers seen
+        std::map<uint16_t, unsigned> chan;
+        for (size_t i = 0; i + 5 <= rx.size();) {
+            if (rx[i] != 0xFE) { ++i; continue; }
+            const size_t len = rx[i + 1];
+            if (i + 5 + len > rx.size()) break;
+            const uint8_t* d = &rx[i + 4];
+            if (rx[i + 2] == 0x45 && rx[i + 3] == 0xC5 && len >= 1)   // ZDO_BEACON_NOTIFY_IND
+                for (size_t b = 0; b < d[0] && 1 + (b + 1) * 21 <= len; ++b) {
+                    const uint8_t* e = d + 1 + b * 21;
+                    const uint16_t pan = static_cast<uint16_t>(e[2] | e[3] << 8);
+                    char s[32];
+                    std::snprintf(s, sizeof s, "0x%04X lqi %u%s", e[0] | e[1] << 8, e[10],
+                                  e[5] ? " JOIN" : "");
+                    nets[pan].push_back(s);
+                    chan[pan] = e[4];
+                }
+            i += 5 + len;
+        }
+        std::printf("scan %d: %zu network(s)\n", round, nets.size());
+        for (const auto& [pan, devs] : nets) {
+            std::printf("  PAN 0x%04X ch %u:", pan, chan[pan]);
+            for (const auto& s : devs) std::printf("  %s", s.c_str());
+            std::printf("\n");
+        }
+    }
+}
+
 // Checks the SN74LVC1G08 isolation bodge on E18 RX (bodge manual step 5).
 // Off: UART5 TX idles high, but the E18 must stay dead (no reply, LED5 dark,
 // 3V3_E18 ~0 V). On: the module boots and answers, proving TX gets through.
@@ -1085,6 +1140,7 @@ void usage() {
         "  e18 on|off|cycle         switch the Zigbee module's power\n"
         "  e18 ping                 power-cycle the E18, show boot output, probe for Z-Stack ZNP\n"
         "  e18 check                verify the E18 RX isolation bodge (off = silent, on = answers)\n"
+        "  e18 scan                 Z-Stack network scan in a loop (needs BODGES.md step 8)\n"
         "\n"
         "  --speed HZ               SPI clock for the panel device (default 3200000)\n"
         "  --order ORDER            LED channel order (default GRB)\n"
@@ -1139,6 +1195,7 @@ int run(std::vector<std::string> argv) {
                                        std::stoi(arg(3, "3")));
         else if (cmd == "e18" && arg(1) == "ping") cmd_e18_ping(o);
         else if (cmd == "e18" && arg(1) == "check") cmd_e18_check(o);
+        else if (cmd == "e18" && arg(1) == "scan") cmd_e18_scan(o);
         else if (cmd == "e18") cmd_e18(o, arg(1, "cycle"));
         else { usage(); return 2; }
     } catch (const std::exception& e) {
