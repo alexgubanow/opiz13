@@ -73,6 +73,8 @@ constexpr uint8_t CMD_CHIP_ERASE = 0x10;
 constexpr uint8_t CMD_WR_CONFIG = 0x18;
 constexpr uint8_t CMD_READ_STATUS = 0x30;
 constexpr uint8_t CMD_HALT = 0x40;
+constexpr uint8_t CMD_RESUME = 0x48;
+constexpr uint8_t CMD_GET_PC = 0x28;
 constexpr uint8_t CMD_DEBUG_INSTR = 0x50;     // | number of opcode bytes (1..3)
 constexpr uint8_t CMD_GET_CHIP_ID = 0x68;
 constexpr uint8_t CMD_BURST_WRITE = 0x80;     // | length bits 10:8
@@ -292,6 +294,11 @@ public:
     }
     uint8_t status() { return command({CMD_READ_STATUS}, 1)[0]; }
     uint8_t halt() { return command({CMD_HALT}, 1)[0]; }
+    uint8_t resume() { return command({CMD_RESUME}, 1)[0]; }
+    uint16_t pc() {
+        auto r = command({CMD_GET_PC}, 2);
+        return static_cast<uint16_t>(r[0] << 8 | r[1]);
+    }
     uint8_t wr_config(uint8_t c) { return command({CMD_WR_CONFIG, c}, 1)[0]; }
     uint8_t chip_erase() { return command({CMD_CHIP_ERASE}, 1)[0]; }
 
@@ -749,6 +756,43 @@ void cmd_patch_uart(const std::string& in, const std::string& out) {
     std::printf("Wrote %s (256 KB flash image, UART0 on P1.4 RX / P1.5 TX).\n", out.c_str());
 }
 
+// Lets the firmware run, stops it and dumps what it set up. Shows whether it runs
+// at all, which transport it chose and how USART0 is configured.
+void cmd_inspect(CcDebug& cc, int seconds) {
+    if (connect(cc) & ST_DEBUG_LOCKED) throw std::runtime_error("debug lock set");
+    std::vector<uint16_t> pcs;
+    for (int round = 0; round < 3; ++round) {
+        cc.resume();
+        for (int i = 0; i < seconds * 10; ++i) {
+            check_stop();
+            std::this_thread::sleep_for(100ms);
+        }
+        cc.halt();
+        pcs.push_back(cc.pc());
+    }
+    std::printf("Ran %d s three times. PC when stopped: %04X %04X %04X%s\n", seconds, pcs[0], pcs[1],
+                pcs[2], (pcs[0] == pcs[1] && pcs[1] == pcs[2]) ? "  (same spot: stuck in a loop?)" : "");
+    print_status(cc.status());
+    struct R { const char* name; uint8_t sfr; const char* note; };
+    const R regs[] = {
+        {"CLKCONSTA", 0x9E, "0x80 = 32 MHz crystal running"},
+        {"PERCFG", 0xF1, "bit0 = USART0 at location 2 (P1.4/P1.5)"},
+        {"P0SEL", 0xF3, "bits 2,3 = UART on P0.2/P0.3 (location 1)"},
+        {"P1SEL", 0xF4, "bits 4,5 = UART on P1.4/P1.5"},
+        {"P2SEL", 0xF5, "bit6 = USART1 wins P1 over USART0"},
+        {"P1DIR", 0xFE, ""},
+        {"P2", 0xA0, "bit0 = P2.0 (CFG1) level"},
+        {"U0CSR", 0x86, "0xC0 = UART mode + receiver on"},
+        {"U0UCR", 0xC4, "0x02 = 8N1, no flow control"},
+        {"U0GCR", 0xC5, "low 5 bits = BAUD_E (11 for 115200)"},
+        {"U0BAUD", 0xC2, "216 (0xD8) for 115200"},
+        {"U1CSR", 0xF8, "nonzero = USART1 in use"},
+        {"DMAARM", 0xD6, ""},
+    };
+    for (const auto& r : regs) std::printf("  %-9s 0x%02X  %s\n", r.name, cc.sfr_read(r.sfr), r.note);
+    std::printf("  znpCfg    0x%02X  (XDATA 0x0391; 0 = UART, 1 = SPI)\n", cc.xread1(0x0391));
+}
+
 void usage() {
     std::cout <<
         "opiz13-ccflash: program the E18 (CC2530) through its debug pins\n"
@@ -761,6 +805,7 @@ void usage() {
         "  erase              chip erase (also clears the debug lock)\n"
         "  write FILE [--force]  erase, program, verify (.hex Intel HEX or raw .bin)\n"
         "  verify FILE        compare flash with an image\n"
+        "  inspect [SECONDS]  run the firmware, stop it, dump clock/UART registers\n"
         "\n"
         "  patch-uart IN.hex OUT.bin   move Z-Stack ZNP's UART to P1.4/P1.5 (E18 pins 11/10);\n"
         "                              no hardware needed\n";
@@ -792,7 +837,7 @@ int main(int argc, char** argv) {
         // Check arguments and files before touching the hardware.
         if (cmd == "write" || cmd == "verify") load_image(need(1));
         else if (cmd == "read") need(1);
-        else if (cmd != "id" && cmd != "erase") {
+        else if (cmd != "id" && cmd != "erase" && cmd != "inspect") {
             usage();
             return 1;
         }
@@ -805,6 +850,7 @@ int main(int argc, char** argv) {
             else if (cmd == "erase") cmd_erase(cc);
             else if (cmd == "write") cmd_write(cc, args[1], force);
             else if (cmd == "verify") cmd_verify(cc, args[1]);
+            else if (cmd == "inspect") cmd_inspect(cc, args.size() > 1 ? std::stoi(args[1]) : 2);
             cc.reset_run();
         }
         const auto s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
