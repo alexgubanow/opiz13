@@ -893,18 +893,19 @@ void cmd_uarttest(CcDebug& cc) {
 // "Packet Sniffing and Radio Test Output Signals"): RFC_OBS_CTRLn (XDATA 0x61EB-0x61ED)
 // picks a signal for observation output n (bit 6 inverts, bits 5:0 select), and
 // OBSSELn (XDATA 0x6243-0x6248) puts an observation output on P1.n (bit 7 enables,
-// 0x7B/0x7C/0x7D = output 0/1/2). The face board has LED7 on P1.2 and LED6 on P1.3,
-// both active high, so no CPU and no firmware change is needed: only registers.
+// 0x7B/0x7C/0x7D = output 0/1/2). The face board has LED6 "RUN" on P1.3 and LED7 "NWK"
+// on P1.2, both active high: RUN shows our own transmissions, NWK every frame on air.
+// No CPU and no firmware change is needed: only registers.
 constexpr uint16_t RFC_OBS_CTRL0 = 0x61EB, RFC_OBS_CTRL1 = 0x61EC, OBSSEL2 = 0x6245, OBSSEL3 = 0x6246;
 constexpr uint8_t OBS_TX_ACTIVE = 0x10;   // high while transmitting
 constexpr uint8_t OBS_SFD_SYNC = 0x0F;    // high from start-of-frame to end of frame
 constexpr uint8_t OBS_RX_ACTIVE = 0x11;   // high while the receiver is on
 
-void setup_radio_leds(CcDebug& cc, uint8_t led6_signal) {
+void setup_radio_leds(CcDebug& cc, uint8_t nwk_signal) {
     cc.xwrite(RFC_OBS_CTRL0, {OBS_TX_ACTIVE});   // observation output 0: TX
-    cc.xwrite(RFC_OBS_CTRL1, {led6_signal});     // observation output 1: frames / RX
-    cc.xwrite(OBSSEL2, {0xFB});                  // P1.2 (LED7) = output 0
-    cc.xwrite(OBSSEL3, {0xFC});                  // P1.3 (LED6) = output 1
+    cc.xwrite(RFC_OBS_CTRL1, {nwk_signal});      // observation output 1: frames / RX
+    cc.xwrite(OBSSEL3, {0xFB});                  // P1.3 (LED6 RUN) = output 0, TX
+    cc.xwrite(OBSSEL2, {0xFC});                  // P1.2 (LED7 NWK) = output 1, frames
     std::printf("Radio LEDs: RFC_OBS_CTRL0 0x%02X, CTRL1 0x%02X, OBSSEL2 0x%02X, OBSSEL3 0x%02X\n",
                 cc.xread1(RFC_OBS_CTRL0), cc.xread1(RFC_OBS_CTRL1), cc.xread1(OBSSEL2), cc.xread1(OBSSEL3));
 }
@@ -949,7 +950,7 @@ int print_frames(const std::vector<uint8_t>& rx) {
 }
 
 // Sets up the radio LEDs, starts Z-Stack and runs a network scan so both LEDs
-// have something to show: beacon requests go out (LED7), beacons come back (LED6).
+// have something to show: beacon requests go out (RUN), beacons come back (NWK).
 void cmd_radioleds(CcDebug& cc, bool rx_active) {
     if (connect(cc) & ST_DEBUG_LOCKED) throw std::runtime_error("debug lock set");
     Tty tty(uart5_path());
@@ -962,8 +963,8 @@ void cmd_radioleds(CcDebug& cc, bool rx_active) {
     print_frames(tty.collect(1500ms));
 
     // ZDO_NWK_DISCOVERY_REQ: all 16 channels (11-26), scan duration 4 (~250 ms a channel).
-    std::cout << "Scanning channels 11-26 for networks (watch LED7 = TX, LED6 = "
-              << (rx_active ? "receiver on" : "frames") << "):\n";
+    std::cout << "Scanning channels 11-26 for networks (watch LED6 RUN = our TX, LED7 NWK = "
+              << (rx_active ? "receiver on" : "frames on air") << "):\n";
     tty.send(mt_frame(0x25, 0x26, {0x00, 0xF8, 0xFF, 0x07, 0x04}));
     const int n = print_frames(tty.collect(6000ms));
     std::printf("%d beacon(s) heard.\n", n);
@@ -988,7 +989,7 @@ void usage() {
         "  verify FILE        compare flash with an image\n"
         "  inspect [SECONDS]  run the firmware, stop it, dump clock/UART registers\n"
         "  uarttest           drive the E18 UART by hand from the debug port (TX and RX)\n"
-        "  radioleds [--rx]   E18 LED7 = radio TX, LED6 = frames (--rx: receiver on), scan loop\n"
+        "  radioleds [--rx]   E18 LED6 RUN = our TX, LED7 NWK = frames (--rx: receiver on), scan loop\n"
         "\n"
         "  patch-uart IN.hex OUT.bin   move Z-Stack ZNP's UART to P1.4/P1.5 (E18 pins 11/10);\n"
         "                              no hardware needed\n";
