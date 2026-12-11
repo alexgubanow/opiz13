@@ -4,7 +4,7 @@ Seven bodges per unit (six on the face board, one on the Orange Pi), then the E1
 firmware flash, done in this order: later steps rely on earlier ones (step 2 needs the
 595 on 5 V, step 5 taps the same TX point as step 4). After each step, run its check
 with `opiz13-bench` (see [README.md](README.md)) before moving on. Pin numbers are from
-schematic OPIzero2_z_1 rev 1.0 (`pcb/schematic_OPIzero2_z_1.pdf`).
+schematic OPIzero2_z_1 rev 1.0 ([`hardware/pcb/schematic_OPIzero2_z_1.pdf`](../hardware/pcb/schematic_OPIzero2_z_1.pdf); pin map in [`hardware/PINOUT.md`](../hardware/PINOUT.md)).
 
 Rework is done by cutting traces right at the pin, never by lifting pins or pads.
 
