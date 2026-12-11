@@ -825,6 +825,10 @@ public:
     }
     Tty(const Tty&) = delete;
     ~Tty() { if (fd_ >= 0) ::close(fd_); }
+    void send(const std::vector<uint8_t>& b) {
+        if (::write(fd_, b.data(), b.size()) != static_cast<ssize_t>(b.size())) die("tty write");
+        ::tcdrain(fd_);
+    }
     void send(uint8_t b) {
         if (::write(fd_, &b, 1) != 1) die("tty write");
         ::tcdrain(fd_);
@@ -883,6 +887,93 @@ void cmd_uarttest(CcDebug& cc) {
                 csr, (csr >> 2) & 1, (csr >> 4) & 1, got, ((csr & 0x04) && got == 0x5A) ? "PASS" : "FAIL");
 }
 
+// --- E18 radio activity LEDs ------------------------------------------------------------
+//
+// The CC2530 can put internal radio signals straight onto P1.0-P1.5 (SWRU191,
+// "Packet Sniffing and Radio Test Output Signals"): RFC_OBS_CTRLn (XDATA 0x61EB-0x61ED)
+// picks a signal for observation output n (bit 6 inverts, bits 5:0 select), and
+// OBSSELn (XDATA 0x6243-0x6248) puts an observation output on P1.n (bit 7 enables,
+// 0x7B/0x7C/0x7D = output 0/1/2). The face board has LED7 on P1.2 and LED6 on P1.3,
+// both active high, so no CPU and no firmware change is needed: only registers.
+constexpr uint16_t RFC_OBS_CTRL0 = 0x61EB, RFC_OBS_CTRL1 = 0x61EC, OBSSEL2 = 0x6245, OBSSEL3 = 0x6246;
+constexpr uint8_t OBS_TX_ACTIVE = 0x10;   // high while transmitting
+constexpr uint8_t OBS_SFD_SYNC = 0x0F;    // high from start-of-frame to end of frame
+constexpr uint8_t OBS_RX_ACTIVE = 0x11;   // high while the receiver is on
+
+void setup_radio_leds(CcDebug& cc, uint8_t led6_signal) {
+    cc.xwrite(RFC_OBS_CTRL0, {OBS_TX_ACTIVE});   // observation output 0: TX
+    cc.xwrite(RFC_OBS_CTRL1, {led6_signal});     // observation output 1: frames / RX
+    cc.xwrite(OBSSEL2, {0xFB});                  // P1.2 (LED7) = output 0
+    cc.xwrite(OBSSEL3, {0xFC});                  // P1.3 (LED6) = output 1
+    std::printf("Radio LEDs: RFC_OBS_CTRL0 0x%02X, CTRL1 0x%02X, OBSSEL2 0x%02X, OBSSEL3 0x%02X\n",
+                cc.xread1(RFC_OBS_CTRL0), cc.xread1(RFC_OBS_CTRL1), cc.xread1(OBSSEL2), cc.xread1(OBSSEL3));
+}
+
+// Z-Stack MT frame: FE len cmd0 cmd1 data... fcs (XOR of len..data).
+std::vector<uint8_t> mt_frame(uint8_t cmd0, uint8_t cmd1, const std::vector<uint8_t>& data = {}) {
+    std::vector<uint8_t> f{0xFE, static_cast<uint8_t>(data.size()), cmd0, cmd1};
+    f.insert(f.end(), data.begin(), data.end());
+    uint8_t fcs = 0;
+    for (size_t i = 1; i < f.size(); ++i) fcs ^= f[i];
+    f.push_back(fcs);
+    return f;
+}
+
+// Prints every MT frame in `rx`; decodes beacons from ZDO_BEACON_NOTIFY_IND.
+int print_frames(const std::vector<uint8_t>& rx) {
+    int beacons = 0;
+    size_t i = 0;
+    while (i < rx.size()) {
+        if (rx[i] != 0xFE || i + 5 > rx.size()) { ++i; continue; }
+        const size_t len = rx[i + 1];
+        if (i + 5 + len > rx.size()) break;
+        const uint8_t c0 = rx[i + 2], c1 = rx[i + 3];
+        const uint8_t* d = &rx[i + 4];
+        std::printf("  MT %02X %02X len %zu:", c0, c1, len);
+        for (size_t k = 0; k < len && k < 24; ++k) std::printf(" %02X", d[k]);
+        std::printf(len > 24 ? " ...\n" : "\n");
+        if (c0 == 0x45 && c1 == 0xC5 && len >= 1) {   // ZDO_BEACON_NOTIFY_IND
+            const size_t n = d[0];
+            for (size_t b = 0; b < n && 1 + (b + 1) * 21 <= len; ++b) {
+                const uint8_t* e = d + 1 + b * 21;
+                std::printf("    beacon: from 0x%04X, PAN 0x%04X, channel %u, permit join %u, LQI %u, "
+                            "ext PAN %02X%02X%02X%02X%02X%02X%02X%02X\n",
+                            e[0] | e[1] << 8, e[2] | e[3] << 8, e[4], e[5], e[10], e[20], e[19], e[18],
+                            e[17], e[16], e[15], e[14], e[13]);
+                ++beacons;
+            }
+        }
+        i += 5 + len;
+    }
+    return beacons;
+}
+
+// Sets up the radio LEDs, starts Z-Stack and runs a network scan so both LEDs
+// have something to show: beacon requests go out (LED7), beacons come back (LED6).
+void cmd_radioleds(CcDebug& cc, bool rx_active) {
+    if (connect(cc) & ST_DEBUG_LOCKED) throw std::runtime_error("debug lock set");
+    Tty tty(uart5_path());
+    cc.wr_config(0x22);   // DMA not paused while in debug mode (Z-Stack's UART uses DMA)
+    setup_radio_leds(cc, rx_active ? OBS_RX_ACTIVE : OBS_SFD_SYNC);
+    cc.resume();
+    tty.collect(300ms);
+    tty.send(uint8_t{0xEF});   // leave TI's serial bootloader
+    std::cout << "Z-Stack starting:\n";
+    print_frames(tty.collect(1500ms));
+
+    // ZDO_NWK_DISCOVERY_REQ: all 16 channels (11-26), scan duration 4 (~250 ms a channel).
+    std::cout << "Scanning channels 11-26 for networks (watch LED7 = TX, LED6 = "
+              << (rx_active ? "receiver on" : "frames") << "):\n";
+    tty.send(mt_frame(0x25, 0x26, {0x00, 0xF8, 0xFF, 0x07, 0x04}));
+    const int n = print_frames(tty.collect(6000ms));
+    std::printf("%d beacon(s) heard.\n", n);
+    std::cout << "Scanning again in a loop so you can watch the LEDs; Ctrl-C to stop.\n";
+    while (!g_stop) {
+        tty.send(mt_frame(0x25, 0x26, {0x00, 0xF8, 0xFF, 0x07, 0x04}));
+        tty.collect(6000ms);
+    }
+}
+
 void usage() {
     std::cout <<
         "opiz13-ccflash: program the E18 (CC2530) through its debug pins\n"
@@ -897,6 +988,7 @@ void usage() {
         "  verify FILE        compare flash with an image\n"
         "  inspect [SECONDS]  run the firmware, stop it, dump clock/UART registers\n"
         "  uarttest           drive the E18 UART by hand from the debug port (TX and RX)\n"
+        "  radioleds [--rx]   E18 LED7 = radio TX, LED6 = frames (--rx: receiver on), scan loop\n"
         "\n"
         "  patch-uart IN.hex OUT.bin   move Z-Stack ZNP's UART to P1.4/P1.5 (E18 pins 11/10);\n"
         "                              no hardware needed\n";
@@ -905,6 +997,7 @@ void usage() {
 int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
     const bool force = std::erase(args, std::string("--force")) > 0;
+    const bool rx_flag = std::erase(args, std::string("--rx")) > 0;
     if (args.empty() || args[0] == "-h" || args[0] == "--help") {
         usage();
         return args.empty() ? 1 : 0;
@@ -928,7 +1021,7 @@ int main(int argc, char** argv) {
         // Check arguments and files before touching the hardware.
         if (cmd == "write" || cmd == "verify") load_image(need(1));
         else if (cmd == "read") need(1);
-        else if (cmd != "id" && cmd != "erase" && cmd != "inspect" && cmd != "uarttest") {
+        else if (cmd != "id" && cmd != "erase" && cmd != "inspect" && cmd != "uarttest" && cmd != "radioleds") {
             usage();
             return 1;
         }
@@ -942,6 +1035,7 @@ int main(int argc, char** argv) {
             else if (cmd == "write") cmd_write(cc, args[1], force);
             else if (cmd == "verify") cmd_verify(cc, args[1]);
             else if (cmd == "uarttest") cmd_uarttest(cc);
+            else if (cmd == "radioleds") cmd_radioleds(cc, rx_flag);
             else if (cmd == "inspect") cmd_inspect(cc, args.size() > 1 ? std::stoi(args[1]) : 2);
             cc.reset_run();
         }
