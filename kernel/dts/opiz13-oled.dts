@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * OPiZ13 overlay, first stage: the face board OLED on our opiz13-oled driver.
+ *
+ * - 3V3 rail: regulator-fixed on PC9 (header 7), off at boot. The OLED driver
+ *   switches it on when the display is enabled. opiz13-pwr replaces this
+ *   node later.
+ * - SPI1: CLK (PH6), MOSI (PH7), CS1 (PH9), all native. MISO (PH8) stays a
+ *   plain GPIO for the button.
+ * - OLED on CS1: SH1106, 32 MHz, DC = PC8 (header 15), reset = PC14
+ *   (header 18, active low).
+ *
+ * Replaces opiz13-bench-spi1: load one or the other, never both. GPIO flags
+ * are numeric because armbian-add-overlay runs dtc without the C
+ * preprocessor: 0 = active high, 1 = active low.
+ *
+ * Install: sudo armbian-add-overlay opiz13-oled.dts, then reboot.
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "allwinner,sun50i-h616";
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+			reg_opiz13_3v3: regulator-opiz13-3v3 {
+				compatible = "regulator-fixed";
+				regulator-name = "opiz13-3v3";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				gpio = <&pio 2 9 0>;		/* PC9 */
+				enable-active-high;
+				startup-delay-us = <10000>;	/* JW5026 soft start */
+			};
+		};
+	};
+
+	fragment@1 {
+		target = <&pio>;
+		__overlay__ {
+			opiz13_spi1_pins: opiz13-spi1-pins {
+				pins = "PH6", "PH7", "PH9";
+				function = "spi1";
+			};
+		};
+	};
+
+	fragment@2 {
+		target = <&spi1>;
+		__overlay__ {
+			pinctrl-names = "default";
+			pinctrl-0 = <&opiz13_spi1_pins>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			oled@1 {
+				compatible = "opiz13,oled";
+				reg = <1>;
+				spi-max-frequency = <32000000>;
+				dc-gpios = <&pio 2 8 0>;	/* PC8 */
+				reset-gpios = <&pio 2 14 1>;	/* PC14, active low */
+				vcc-supply = <&reg_opiz13_3v3>;
+				rotation = <0>;
+			};
+		};
+	};
+};
