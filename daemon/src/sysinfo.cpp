@@ -7,9 +7,9 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <unistd.h>
-#include <utmp.h>
 
 #include <filesystem>
+#include <set>
 #include <fstream>
 #include <sstream>
 
@@ -31,13 +31,25 @@ std::optional<double> hottest_zone() {
     return best;
 }
 
+// Logged-in users, from systemd-logind's session files. Debian 13 no longer
+// writes utmp (year 2038), so getutent() finds nobody. Each file in
+// /run/systemd/sessions is one session: count the distinct users of the
+// user-class sessions that are still open.
 int count_users() {
-    int n = 0;
-    setutent();
-    while (const utmp* u = getutent())
-        if (u->ut_type == USER_PROCESS) ++n;
-    endutent();
-    return n;
+    std::set<std::string> users;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator("/run/systemd/sessions", ec)) {
+        if (e.path().extension() == ".ref") continue;   // reference fifos, not sessions
+        std::ifstream f(e.path());
+        std::string line, user, cls, state;
+        while (std::getline(f, line)) {
+            if (line.rfind("USER=", 0) == 0) user = line.substr(5);
+            else if (line.rfind("CLASS=", 0) == 0) cls = line.substr(6);
+            else if (line.rfind("STATE=", 0) == 0) state = line.substr(6);
+        }
+        if (cls == "user" && state != "closing" && !user.empty()) users.insert(user);
+    }
+    return static_cast<int>(users.size());
 }
 
 }   // namespace

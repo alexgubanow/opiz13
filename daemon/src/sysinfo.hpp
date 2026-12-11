@@ -18,7 +18,7 @@ struct SysInfo {
     long uptime_s = 0;
     std::string hostname;
     std::vector<std::pair<std::string, std::string>> ipv4;   // interface, address
-    int users = 0;                        // login sessions (utmp)
+    int users = 0;                        // distinct logged-in users (logind)
 };
 
 SysInfo read_sysinfo();
