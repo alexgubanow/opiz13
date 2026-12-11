@@ -779,6 +779,28 @@ void cmd_buzz(int which) {
     }
     std::cout << "Continuous tone on the first part = active buzzer.\n"
                  "Only a click, then a tone on the second part = passive buzzer.\n";
+
+    // Sweep: a passive transducer is loudest near its resonance, which is the tone
+    // the driver should default to. Busy-waits for steadier edges than sleep_for.
+    const int freqs[] = {500, 1000, 1500, 2000, 2500, 2700, 3000, 3500, 4000, 5000};
+    std::cout << "Sweep, 0.6 s per step with a gap. Note the loudest step:\n";
+    for (int f : freqs) {
+        if (g_stop) break;
+        std::cout << "  " << f << " Hz" << std::flush;
+        const auto half = std::chrono::nanoseconds(500'000'000 / f);
+        auto t = std::chrono::steady_clock::now();
+        const auto stop = t + 600ms;
+        bool level = false;
+        while (!g_stop && t < stop) {
+            level = !level;
+            g.set(pin, level);
+            t += half;
+            while (std::chrono::steady_clock::now() < t) {}
+        }
+        g.set(pin, false);
+        std::cout << "\n";
+        nap(300ms);
+    }
 }
 
 void cmd_fan(int which, bool on, int seconds) {
