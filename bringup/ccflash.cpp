@@ -26,6 +26,7 @@
 #include <linux/spi/spidev.h>
 
 #include <fcntl.h>
+#include <termios.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -793,6 +794,95 @@ void cmd_inspect(CcDebug& cc, int seconds) {
     std::printf("  znpCfg    0x%02X  (XDATA 0x0391; 0 = UART, 1 = SPI)\n", cc.xread1(0x0391));
 }
 
+// --- UART5 (the E18 link) ----------------------------------------------------------
+
+std::string uart5_path() {
+    for (const auto& e : fs::directory_iterator("/sys/class/tty")) {
+        std::error_code ec;
+        const auto dev = fs::canonical(e.path() / "device", ec).string();
+        if (!ec && dev.find("5001400.serial") != std::string::npos)
+            return "/dev/" + e.path().filename().string();
+    }
+    throw std::runtime_error("UART5 not found; is opiz13-bench-uart5.dts loaded?");
+}
+
+class Tty {
+public:
+    explicit Tty(const std::string& path) {
+        fd_ = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
+        if (fd_ < 0) die("open " + path);
+        termios t{};
+        if (::tcgetattr(fd_, &t) < 0) die("tcgetattr");
+        ::cfmakeraw(&t);
+        ::cfsetispeed(&t, B115200);
+        ::cfsetospeed(&t, B115200);
+        t.c_cflag |= CLOCAL | CREAD;
+        t.c_cflag &= ~CRTSCTS;
+        t.c_cc[VMIN] = 0;
+        t.c_cc[VTIME] = 1;
+        if (::tcsetattr(fd_, TCSANOW, &t) < 0) die("tcsetattr");
+        ::tcflush(fd_, TCIOFLUSH);
+    }
+    Tty(const Tty&) = delete;
+    ~Tty() { if (fd_ >= 0) ::close(fd_); }
+    void send(uint8_t b) {
+        if (::write(fd_, &b, 1) != 1) die("tty write");
+        ::tcdrain(fd_);
+    }
+    std::vector<uint8_t> collect(std::chrono::milliseconds window) {
+        std::vector<uint8_t> out;
+        const auto end = std::chrono::steady_clock::now() + window;
+        uint8_t buf[256];
+        while (!g_stop && std::chrono::steady_clock::now() < end) {
+            ssize_t n = ::read(fd_, buf, sizeof buf);
+            if (n > 0) out.insert(out.end(), buf, buf + n);
+        }
+        return out;
+    }
+
+private:
+    int fd_ = -1;
+};
+
+// Splits "wires and pins" from "firmware": lets the firmware set up its clock and
+// USART0, halts it, then drives the UART by hand through the debug port.
+//   TX: the CC2530 sends "OPIZ13" from U0DBUF; the Pi should read it on UART5.
+//   RX: the Pi sends 0x5A; U0CSR.RX_BYTE should rise and U0DBUF hold 0x5A.
+void cmd_uarttest(CcDebug& cc) {
+    constexpr uint8_t U0CSR = 0x86, U0DBUF = 0xC1;
+    if (connect(cc) & ST_DEBUG_LOCKED) throw std::runtime_error("debug lock set");
+    Tty tty(uart5_path());
+    cc.resume();
+    const auto boot = tty.collect(2000ms);   // also lets the firmware configure the UART
+    cc.halt();
+    std::printf("Firmware ran 2 s; UART5 heard %zu byte(s) from it on its own.\n", boot.size());
+    for (uint8_t b : boot) std::printf(" %02X", b);
+    if (!boot.empty()) std::printf("\n");
+    std::printf("U0CSR 0x%02X, PERCFG 0x%02X, P1SEL 0x%02X\n", cc.sfr_read(U0CSR), cc.sfr_read(0xF1),
+                cc.sfr_read(0xF4));
+
+    // TX
+    tty.collect(100ms);
+    const std::string msg = "OPIZ13";
+    for (char c : msg) {
+        cc.sfr_write(U0DBUF, static_cast<uint8_t>(c));
+        for (int i = 0; i < 50 && (cc.sfr_read(U0CSR) & 0x01); ++i) {}   // ACTIVE
+    }
+    const auto rx = tty.collect(300ms);
+    std::printf("TX (E18 pin 10 -> Pi): sent \"%s\", Pi got %zu byte(s):", msg.c_str(), rx.size());
+    for (uint8_t b : rx) std::printf(" %02X", b);
+    std::printf("  -> %s\n", std::string(rx.begin(), rx.end()) == msg ? "PASS" : "FAIL");
+
+    // RX
+    cc.sfr_read(U0DBUF);   // clears RX_BYTE
+    tty.send(0x5A);
+    std::this_thread::sleep_for(20ms);
+    const uint8_t csr = cc.sfr_read(U0CSR);
+    const uint8_t got = cc.sfr_read(U0DBUF);
+    std::printf("RX (Pi -> E18 pin 11): sent 5A, U0CSR 0x%02X (RX_BYTE %d, framing err %d), U0DBUF 0x%02X  -> %s\n",
+                csr, (csr >> 2) & 1, (csr >> 4) & 1, got, ((csr & 0x04) && got == 0x5A) ? "PASS" : "FAIL");
+}
+
 void usage() {
     std::cout <<
         "opiz13-ccflash: program the E18 (CC2530) through its debug pins\n"
@@ -806,6 +896,7 @@ void usage() {
         "  write FILE [--force]  erase, program, verify (.hex Intel HEX or raw .bin)\n"
         "  verify FILE        compare flash with an image\n"
         "  inspect [SECONDS]  run the firmware, stop it, dump clock/UART registers\n"
+        "  uarttest           drive the E18 UART by hand from the debug port (TX and RX)\n"
         "\n"
         "  patch-uart IN.hex OUT.bin   move Z-Stack ZNP's UART to P1.4/P1.5 (E18 pins 11/10);\n"
         "                              no hardware needed\n";
@@ -837,7 +928,7 @@ int main(int argc, char** argv) {
         // Check arguments and files before touching the hardware.
         if (cmd == "write" || cmd == "verify") load_image(need(1));
         else if (cmd == "read") need(1);
-        else if (cmd != "id" && cmd != "erase" && cmd != "inspect") {
+        else if (cmd != "id" && cmd != "erase" && cmd != "inspect" && cmd != "uarttest") {
             usage();
             return 1;
         }
@@ -850,6 +941,7 @@ int main(int argc, char** argv) {
             else if (cmd == "erase") cmd_erase(cc);
             else if (cmd == "write") cmd_write(cc, args[1], force);
             else if (cmd == "verify") cmd_verify(cc, args[1]);
+            else if (cmd == "uarttest") cmd_uarttest(cc);
             else if (cmd == "inspect") cmd_inspect(cc, args.size() > 1 ? std::stoi(args[1]) : 2);
             cc.reset_run();
         }
