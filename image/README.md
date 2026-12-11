@@ -6,7 +6,7 @@ Armbian build configuration for the OPiZ13 SD card image. `userpatches/` here is
 | File | What it does |
 | --- | --- |
 | `userpatches/config-opiz13.conf` | Board (Orange Pi Zero 2), kernel branch `current`, Debian trixie, minimal |
-| `userpatches/extensions/opiz13-kernel.sh` | Kernel options on top of Armbian's sunxi64 config: `DRM_SSD130X_SPI=m` for the OLED |
+| `userpatches/extensions/opiz13-kernel.sh` | Kernel options on top of Armbian's sunxi64 config: `DRM_SSD130X_SPI=m` (upstream OLED driver, the answer key) and console fonts 4×6, 6×10, 8×8, 8×16 for the OLED (`fbcon=font:MINI4x6`) |
 
 ## Build
 
