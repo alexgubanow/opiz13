@@ -944,6 +944,50 @@ void cmd_e18_ping(const Options& o) {
                  "is silent (blank or non-UART firmware); otherwise it runs something else.\n";
 }
 
+// Checks the SN74LVC1G08 isolation bodge on E18 RX (bodge manual step 5).
+// Off: UART5 TX idles high, but the E18 must stay dead (no reply, LED5 dark,
+// 3V3_E18 ~0 V). On: the module boots and answers, proving TX gets through.
+void cmd_e18_check(const Options& o) {
+    const auto path = uart5_path();
+    Spi spi(PANEL_CS, o.speed);
+    auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
+    Tty tty(path);
+    tty.baud(B115200);
+    const std::vector<uint8_t> at = {'A', 'T', '\r', '\n'};
+    uint8_t state = load_595();
+
+    // 1. E18 switched off, UART5 active.
+    write_595(g, spi, static_cast<uint8_t>(state & ~(1u << Q_E18_PWR)));
+    std::cout << "Step 1: 3V3 rail on, E18 switched off, UART5 TX idling high.\n";
+    nap(2000ms);
+    tty.collect(200ms);   // drop anything left over
+    tty.send(at);
+    const auto off_rx = tty.collect(1000ms);
+    std::cout << "  Sent AT, reply: " << hexdump(off_rx) << "\n";
+    wait_enter("  Measure 3V3_E18 (E18 pin 2) to GND, should be ~0 V; LED5 should be dark.\n"
+               "  Enter when done... ");
+
+    // 2. E18 switched on.
+    write_595(g, spi, static_cast<uint8_t>(state | (1u << Q_E18_PWR)));
+    const auto boot = tty.collect(2000ms);
+    std::cout << "Step 2: E18 switched on. Boot output: " << hexdump(boot) << "\n";
+    tty.send(at);
+    const auto on_rx = tty.collect(1000ms);
+    std::cout << "  Sent AT, reply: " << hexdump(on_rx) << "\n";
+
+    const bool off_quiet = off_rx.empty();
+    const bool on_talks = !boot.empty() && !on_rx.empty();
+    std::cout << "\nResult:\n"
+              << "  off: " << (off_quiet ? "PASS, no reply (not back-powered)"
+                                         : "FAIL, it answered while switched off (still back-powered)")
+              << "\n"
+              << "  on : " << (on_talks ? "PASS, boots and answers (TX passes the gate)"
+                                        : (boot.empty() ? "FAIL, no boot output (power or E18 TX path)"
+                                                        : "FAIL, boots but no reply (TX blocked: check the gate wiring)"))
+              << "\n"
+              << "  plus your meter reading from step 1.\n";
+}
+
 void cmd_sensors(const Options& o, int count) {
     Spi spi(PANEL_CS, o.speed);
     auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}});
@@ -1007,6 +1051,7 @@ void usage() {
         "  fan 1|2 [on|off] [SEC]   hold a fan gate high or low (default on, 3 s)\n"
         "  e18 on|off|cycle         switch the Zigbee module's power\n"
         "  e18 ping                 power-cycle the E18, show boot output, probe for Z-Stack ZNP\n"
+        "  e18 check                verify the E18 RX isolation bodge (off = silent, on = answers)\n"
         "\n"
         "  --speed HZ               SPI clock for the panel device (default 3200000)\n"
         "  --order ORDER            LED channel order (default GRB)\n"
@@ -1060,6 +1105,7 @@ int run(std::vector<std::string> argv) {
         else if (cmd == "fan") cmd_fan(std::stoi(arg(1, "1")), arg(2, "on") != "off",
                                        std::stoi(arg(3, "3")));
         else if (cmd == "e18" && arg(1) == "ping") cmd_e18_ping(o);
+        else if (cmd == "e18" && arg(1) == "check") cmd_e18_check(o);
         else if (cmd == "e18") cmd_e18(o, arg(1, "cycle"));
         else { usage(); return 2; }
     } catch (const std::exception& e) {

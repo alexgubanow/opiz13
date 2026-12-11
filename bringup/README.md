@@ -49,6 +49,7 @@ Run each with `sudo ./build/opiz13-bench <command>`.
 | 3a | `scope` | at 595 pin 9: 5 V pulses, short for 0 and about twice as long for 1 |
 | 4 | `gate` | LEDs stay blue and steady through 5 s of OLED and 595 traffic |
 | 5 | `e18 ping` | E18 boot output shown; with Z-Stack ZNP firmware it answers ping and reports its version |
+| 5a | `e18 check` | after the '1G08 bodge: silent while switched off (plus 3V3_E18 ~0 V on the meter), boots and answers when on |
 | 6 | `button` | one rising and one falling edge per press, or a short burst if it bounces |
 | 7 | `buzz 1`, `buzz 2` | tells active from passive (the tool says which sound means what) |
 | 8 | `fan 1 on`, `fan 1 off 10`, same for 2 | fan and its indicator LED follow the gate |
