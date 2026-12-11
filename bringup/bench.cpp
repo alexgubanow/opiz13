@@ -991,10 +991,15 @@ void cmd_e18_scan(const Options& o) {
     write_595(g, spi, static_cast<uint8_t>(state | (1u << Q_E18_PWR)));
     g.set(OLED_RST, true);
     tty.collect(300ms);
-    tty.send({0xEF});   // leave TI's serial bootloader
-    const auto boot = tty.collect(1500ms);
+    tty.send({0xEF});   // leave TI's serial bootloader (it answers 0x00)
+    // Z-Stack announces itself with SYS_RESET_IND (41 80) a few seconds later.
+    std::vector<uint8_t> boot;
+    for (int i = 0; i < 12 && !g_stop && !mt_find(boot, 0x41, 0x80); ++i) {
+        const auto rx = tty.collect(500ms);
+        boot.insert(boot.end(), rx.begin(), rx.end());
+    }
     if (!mt_find(boot, 0x41, 0x80)) {
-        std::cout << "No Z-Stack reset indication after 0xEF: " << hexdump(boot)
+        std::cout << "No Z-Stack reset indication within 6 s of 0xEF: " << hexdump(boot)
                   << "\nIs the E18 flashed with Z-Stack (BODGES.md step 8)?\n";
         return;
     }
