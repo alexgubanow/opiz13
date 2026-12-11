@@ -914,6 +914,13 @@ void cmd_e18_ping(const Options& o) {
     std::cout << "E18 powered on, " << path << " at 115200 8N1. Boot output (2 s):\n  "
               << hexdump(tty.collect(2000ms)) << "\n";
 
+    // Koenkk's CC2530 images start in TI's serial bootloader, which waits silently on
+    // the UART until the host sends 0xEF ("skip bootloader", same as force-run 0x07),
+    // then starts Z-Stack. Zigbee2MQTT sends the same byte. Harmless for other firmware.
+    tty.baud(B115200);
+    tty.send({0xEF});
+    std::cout << "Sent 0xEF (skip bootloader). Next 1.5 s: " << hexdump(tty.collect(1500ms)) << "\n";
+
     // ZNP SYS_PING (0x21 0x01) and SYS_VERSION (0x21 0x02) at the usual rates.
     const std::pair<speed_t, const char*> rates[] = {
         {B115200, "115200"}, {B57600, "57600"}, {B38400, "38400"}, {B9600, "9600"}};
