@@ -44,7 +44,7 @@ Run each with `sudo opiz13-bench <command>`.
 
 | # | Command | Pass when |
 | --- | --- | --- |
-| 1 | (meter) | 595 pin 16 at 5 V, pin 2 off its pad, pins 9 and 10 low after boot |
+| 1 | (meter) | the step 1 meter table in BODGES.md; after boot pin 16 at 5 V, pins 9 and 10 low |
 | 2 | `modules` | each step lights only the named module power LED |
 | 3 | `leds walk`, then `leds rainbow` | one LED at a time, in order WIFI → RAM; then a rainbow |
 | 3a | `scope` | at 595 pin 9: 5 V pulses, short for 0 and about twice as long for 1 |

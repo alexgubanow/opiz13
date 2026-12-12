@@ -6,9 +6,10 @@ firmware flash, done in this order: later steps rely on earlier ones (step 2 nee
 with `opiz13-bench` (see [README.md](README.md)) before moving on. Pin numbers are from
 schematic OPIzero2_z_1 rev 1.0 ([`hardware/pcb/schematic_OPIzero2_z_1.pdf`](../hardware/pcb/schematic_OPIzero2_z_1.pdf); pin map in [`hardware/PINOUT.md`](../hardware/PINOUT.md)).
 
-Rework is done by cutting traces right at the pin, never by lifting pins or pads.
+Rework is done by cutting traces, at the pin wherever the step says so, never by lifting
+pins or pads.
 
-**Parts per board:** 1× SN74LVC1G08 (SOT-23-5), 2× 100 nF, 1× 10k, 2× 24k (Orange Pi,
+**Parts per board:** 1× SN74LVC1G08 (SOT-23-5), 2× 100 nF (one can be C13, removed in step 1), 1× 10k, 2× 24k (Orange Pi,
 step 7), 1× push button with a 2-pin plug for the RST connector, thin wire (30 AWG),
 Kapton tape, glue for the dead-bugged gate. Step 8 needs three temporary wires.
 Spares: SN74LVC1G240 for U3/U4/U5.
@@ -29,15 +30,37 @@ Spares: SN74LVC1G240 for U3/U4/U5.
 Why: the 74AHCT595 is specified for 4.5–5.5 V only, and it sits on 3V3. At 5 V its TTL
 inputs still read the 3.3 V SPI lines, and Q7S comes out at 5 V for step 2.
 
-1. Cut the trace from **595 pin 16 (VCC)** to 3V3, right at the pin. The far side stays on 3V3.
-2. Wire pin 16 to 5 V (Orange Pi header pin 2 or 4).
-3. Solder a 100 nF from pin 16 to pin 8 (GND), right on the chip.
-4. Cut the trace from **595 pin 2 (Q2, E18_RST)** right at the pin, so Q2 drives nothing.
+The work sits around C13, the 595's 3V3 decoupling capacitor. On the board, C13's 3V3
+pad, a via beside it, pin 10 (MR#) and pin 16 (VCC) form one small node, fed from the
+3V3 net by a single diagonal track. Cut free, that node becomes MR# for step 2, and
+C13's footprint carries both new parts.
+
+1. Cut the trace from **595 pin 16 (VCC)** right at the pin.
+2. Cut the diagonal 3V3 track that leaves the via next to C13, running away from the
+   595, just past the via. Now C13's 3V3 pad, the via and pin 10 connect to nothing
+   else.
+3. Remove C13 and solder a **10k** in its place. It runs from C13's GND pad (the one on
+   the 595 side) to the cut-free node: MR#'s pull-down for step 2, so the LED gate stays
+   shut at boot.
+4. Stand a **100 nF** upright on the 10k's GND-pad end (the removed C13 will do). Wire
+   5 V from C10's 5 V pad to the top of the 100 nF, and on from there to pin 16: the
+   capacitor decouples the 595's new 5 V supply.
+5. Cut the trace from **595 pin 2 (Q2, E18_RST)** right at the pin, so Q2 drives nothing.
    At 5 V it would overdrive the CC2530's 3.3 V RESET pin; R19 keeps RESET pulled up,
    and the driver resets the E18 by power-cycling it.
 
-Check: pin 16 reads 5 V. `sudo opiz13-bench modules` lights LED5, LED11, LED12
-one at a time.
+Check, power off, with a meter:
+
+| Measure | Expect | If not |
+| --- | --- | --- |
+| pin 10 ↔ any 3V3 point | open | the diagonal track isn't fully cut |
+| pin 10 ↔ GND | about 10k | the 10k isn't seated |
+| pin 16 ↔ pin 10 | open | pin 16 isn't cut at the pin: 5 V would hold MR# high |
+| pin 16 ↔ 5 V | 0 Ω | the wire joint |
+| pin 16 ↔ GND | not 0 Ω | a short at the 100 nF joint |
+
+Then power on: pin 16 reads 5 V, and `sudo opiz13-bench modules` lights LED5, LED11,
+LED12 one at a time.
 
 ## 2. Status LEDs from the 595's Q7S
 
@@ -48,13 +71,12 @@ traffic never reaches the LEDs.
 1. Cut the WS_DI trace between header pin 11 and the first LED (LED_WIFI DI). Check
    with a meter that they no longer connect.
 2. Wire 595 pin 9 (Q7S) to LED_WIFI DI.
-3. Cut the trace from **595 pin 10 (MR#)** to 3V3, right at the pin.
-4. Wire pin 10 to header pin 11 (PC6), and solder a 10k from pin 10 to pin 8 (GND) so
-   the gate stays shut at boot.
+3. Wire the MR# node from step 1 to **header pin 11 (PC6)**. C13's former 3V3 pad is the
+   easy spot. The 10k from step 1 holds MR# low until the driver opens the gate.
 
-Check: `leds walk` lights one LED at a time in order WIFI → RAM. `gate` keeps them
-steady through 5 s of OLED and 595 traffic. Optional: `scope` at pin 9 shows clean
-5 V pulses.
+Check: pin 10 ↔ header pin 11 reads 0 Ω. `leds walk` lights one LED at a time in order
+WIFI → RAM. `gate` keeps them steady through 5 s of OLED and 595 traffic. Optional:
+`scope` at pin 9 shows clean 5 V pulses.
 
 ## 3. Button on SPI1 MISO
 

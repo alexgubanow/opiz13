@@ -22,7 +22,7 @@ Linux GPIO line numbers are on the H616 main pin controller (`300b000.pinctrl`, 
 | 8 | PH2 | 226 | UART5 TX | SN74LVC1G08 → E18 RX (bodge 5), U4 → LED9 (bodge 4), CN8 | idles high |
 | 9 | – | – | GND | | |
 | 10 | PH3 | 227 | UART5 RX | E18 TX, CN8 | |
-| 11 | PC6 | 70 | LED gate | 595 MR# with 10k to GND (bodge 2) | was WS_DI |
+| 11 | PC6 | 70 | LED gate | 595 MR#, 10k to GND on the C13 footprint (bodges 1, 2) | was WS_DI |
 | 12 | PC11 | 75 | FAN2 | AP2302B gate, CN13 | |
 | 13 | PC5 | 69 | FAN1 | AP2302B gate, R6 10k to GND, CN12 | blips on for 1–2 s while U-Boot starts (accepted) |
 | 14 | – | – | GND | | |
