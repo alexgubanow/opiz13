@@ -228,6 +228,13 @@ Lines (`gpioinfo` lists the chip as `opiz13-595`):
 | 4 | `CCS811_PWRON` | CCS811 module power, LED12 |
 | 0, 2, 5–7 | `Q0`, `Q2`, `Q5`–`Q7` | nothing (Q2 cut in bodge 1) |
 
+The latched state is also readable, without requesting any line, in the driver's
+`outputs` file (`0x18` = BMP280 and CCS811 on): `cat /sys/bus/spi/drivers/opiz13-595/*/outputs`.
+`opiz13-leds` reads it to show module power.
+
+In normal use `opiz13-leds` (daemon/README.md) drives them; stop it
+(`sudo systemctl stop opiz13-leds`) before trying them by hand.
+
 LEDs, in chain order: `opiz13:rgb:wifi`, `zbee`, `bt`, `eth`, `e18`, `ccs811`,
 `bmp280`, `sd`, `flash`, `ram`. Each is an LED class device with the files of a
 multicolor LED (the Armbian kernel has no `CONFIG_LEDS_CLASS_MULTICOLOR`, so it is a

@@ -52,7 +52,7 @@ opiz13d can hold the display and the sensor lines.
 Options: `--page 1|2|3`, `--interval SECONDS`, `--font PATH`, `--no-sensors`,
 `--console [--exec PROGRAM ARGS...]` (console mode, below).
 
-`sudo make install` puts opiz13d, opiz13-fancurve and opiz13-chime in /usr/local/bin,
+`sudo make install` puts opiz13d, opiz13-leds, opiz13-fancurve and opiz13-chime in /usr/local/bin,
 the font and sounds in /usr/local/share/opiz13 and the systemd units in
 /usr/local/lib/systemd/system; `sudo make uninstall` takes them out again.
 
@@ -101,6 +101,54 @@ the dashboard failed to start: `journalctl -u getty@tty1 -b | grep opiz13d` says
 The bench tools drive the hardware directly through spidev, so they need the bench
 SPI overlay in place of `opiz13.dts` (see `bringup/README.md`), and they share I2C3
 and the GPIO lines with opiz13d. Stop both modes before bench tests.
+
+# opiz13-leds
+
+The ten status LEDs (`kernel/drivers/opiz13-595`, `leds-opiz13`), each showing its part
+of the system, like the indicators on a mainframe service panel. A service of its own,
+not part of opiz13d: in console mode opiz13d turns into agetty at the first key, and
+the LEDs must keep going. It runs in either dashboard mode.
+
+One colour code on every LED:
+
+| Colour | Means |
+| --- | --- |
+| off | absent, down or switched off |
+| green | up and healthy; activity flashes it brighter (blinks at 5 Hz while busy) |
+| amber | up but not ready, or getting full |
+| red | something is wrong |
+
+| LED | Shows |
+| --- | --- |
+| WIFI | wireless interface up; flashes on packets |
+| ZBEE | a program holds the E18's UART (a Zigbee stack); flashes on bytes |
+| BT | Bluetooth adapter present and not blocked (rfkill) |
+| ETH | wired interface up; flashes on packets |
+| E18 | E18 module powered (595 Q1) |
+| CCS811 | module powered and answering on I2C3; amber for its 20-minute run-in |
+| BMP280 | module powered and answering on I2C3 |
+| SD | SD card present; flashes on I/O |
+| FLASH | SPI NOR flash present; flashes on I/O |
+| RAM | memory in use: green under 75 %, amber under 90 %, red above |
+
+Brightness: 120 of 255 at most (`--max`), idle green at half that. The driver's
+`max_level` scales all of it.
+
+It reads sysfs and procfs only (state once a second, activity ten times a second) and
+writes `multi_intensity` and `brightness` only when they change. Module power comes from
+the 595 driver's read-only `outputs` file, since the power lines belong to whoever
+switches them (opiz13d, for the sensors). The sensors are probed on I2C3 only while
+powered, and only by reading their ID registers.
+
+```sh
+sudo opiz13-leds --status                 # what each LED would show, once; LEDs untouched
+sudo systemctl enable --now opiz13-leds   # after make && sudo make install
+journalctl -u opiz13-leds                 # errors
+```
+
+While it runs, it owns the LEDs: it sets every trigger to `none`. To try LEDs by hand
+(`kernel/README.md`), `sudo systemctl stop opiz13-leds` first; stopping it leaves every
+LED dark.
 
 # opiz13-fancurve
 

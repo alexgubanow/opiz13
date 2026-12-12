@@ -1,0 +1,13 @@
+# The face board's ten status LEDs, each showing its part of the system
+# (tools/leds.cpp). Independent of the dashboard: runs in either dashboard mode.
+[Unit]
+Description=OPiZ13 status LEDs
+After=systemd-modules-load.service
+
+[Service]
+ExecStart=/usr/local/bin/opiz13-leds --max 120
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

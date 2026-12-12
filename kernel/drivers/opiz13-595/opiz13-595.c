@@ -259,6 +259,26 @@ static int sr_direction_output(struct gpio_chip *gc, unsigned int offset, int va
 	return sr_set(gc, offset, value);
 }
 
+/*
+ * outputs (read only): the latched state, bit n = Qn, e.g. 0x18 = BMP280 and
+ * CCS811 powered. Lets a monitor see the module power without requesting
+ * the lines, which belong to whoever switches them.
+ */
+static ssize_t outputs_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct opiz13_595 *sr = dev_get_drvdata(dev);
+
+	guard(mutex)(&sr->lock);
+	return sysfs_emit(buf, "0x%02x\n", sr->state);
+}
+static DEVICE_ATTR_RO(outputs);
+
+static struct attribute *sr_attrs[] = {
+	&dev_attr_outputs.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(sr);
+
 /* --- 4. The stream for leds-opiz13 ---------------------------------------- */
 
 struct opiz13_595 *opiz13_595_get(struct device *child)
@@ -416,6 +436,7 @@ static struct spi_driver opiz13_595_driver = {
 	.driver = {
 		.name = "opiz13-595",
 		.of_match_table = opiz13_595_of_match,
+		.dev_groups = sr_groups,
 	},
 	.id_table = opiz13_595_spi_id,
 	.probe = opiz13_595_probe,

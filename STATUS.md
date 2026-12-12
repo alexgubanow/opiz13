@@ -62,6 +62,7 @@ then the plan doc and the READMEs it points to. Last updated 2026-12-12.
 | Dashboard modes: service (`opiz13d.service`) or console (tty1 login screen, `opiz13-console.conf`) | `daemon/` | works; the two now conflict in systemd (only one runs), not yet confirmed on the board; fix for stale pixels on the right edge not yet confirmed |
 | Fan curve editor `opiz13-fancurve` | `daemon/tools/fancurve.cpp` | works; clone/shift and frequency keys not yet confirmed |
 | Sounds `opiz13-chime` (tunes, library, demo/use/list) | `daemon/tools/chime.cpp`, `daemon/sounds/` | works; picks so far: boot = morse-r |
+| Status LEDs `opiz13-leds` (each LED shows its domain, max 120; service) | `daemon/tools/leds.cpp`, `daemon/opiz13-leds.service` | written, `--status` tried off the board only; needs the 595 `outputs` file (driver change, not yet built) |
 | Console logon/logoff/err sounds (PAM) and the overheat alarm service | `daemon/README.md` | set-up steps written, not yet confirmed on the board |
 | Console fonts (6×8 PSF default), kernel config for the image | `image/` | works with setfont; FONT_6x8 built-in needs the image kernel |
 | Bring-up tools `opiz13-bench`, `opiz13-ccflash` | `bringup/` | done |
@@ -77,7 +78,7 @@ Install steps for each part are in `kernel/README.md`, `daemon/README.md` and
    lines, rmmod leaves everything dark).
 2. **`opiz13-pwr`** for the 3V3 rail (now the generic fixed regulator), then the
    answer-key overlay on upstream drivers (milestone M1).
-3. **Daemon:** LED effects, QR page to the labs site, plugin API (M4).
+3. **Daemon:** QR page to the labs site, plugin API (M4).
 4. **Image (M3):** 4-partition card, reference/playground selector, `opiz13-mode`,
    per-user accounts with audited sudo, CI-built `.img.xz`.
 5. **Labs and going public (M5)**, then the **3270 console (M6)**.

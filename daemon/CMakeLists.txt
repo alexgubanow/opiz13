@@ -48,3 +48,9 @@ install(CODE "file(GLOB _old \"\$ENV{DESTDIR}${CMAKE_INSTALL_FULL_DATADIR}/opiz1
 install(DIRECTORY sounds/ DESTINATION share/opiz13/sounds FILES_MATCHING PATTERN "*.tune")
 install(TARGETS opiz13-chime)
 install(FILES opiz13-chime.service opiz13-chime-watch.service DESTINATION lib/systemd/system)
+
+# The ten status LEDs (leds-opiz13), each showing its part of the system.
+add_executable(opiz13-leds tools/leds.cpp src/board.cpp)
+target_compile_options(opiz13-leds PRIVATE -Wall -Wextra -Wpedantic)
+install(TARGETS opiz13-leds)
+install(FILES opiz13-leds.service DESTINATION lib/systemd/system)
