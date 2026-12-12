@@ -7,8 +7,8 @@ that rotate every 5 seconds.
 
 | Page | Shows |
 | --- | --- |
-| ENV | BMP280 temperature and pressure, CCS811 eCO2 and TVOC (`~` during the CCS811's first 20 minutes), temperature trend over the last 21 minutes |
-| SYS | hottest CPU thermal zone, load average, memory in use, uptime, CPU temperature trend |
+| ENV | BMP280 temperature and pressure, CCS811 eCO2 and TVOC (`~` during the CCS811's first 20 minutes), temperature trend over the last 2 minutes, a new point every second |
+| SYS | hottest CPU thermal zone, load average, memory in use, uptime, CPU temperature trend, same 2 minutes |
 | NET | hostname, IPv4 address per interface, logged-in users |
 
 How it works:

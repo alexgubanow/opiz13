@@ -51,7 +51,7 @@ extern "C" void on_signal(int) { g_stop = 1; }
 bool g_quit = false;                // --console: key or button, go on to --exec
 
 constexpr size_t HISTORY = OLED_W;          // one trend sample per pixel column
-constexpr auto SAMPLE_EVERY = 10s;           // 128 samples = 21 min of trend
+constexpr auto SAMPLE_EVERY = 1s;            // graphs move every second; 128 samples = 2 min
 constexpr auto CCS811_SETTLE = 20min;        // CCS811 datasheet: run-in after power-up
 
 struct Options {
