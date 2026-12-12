@@ -15,6 +15,8 @@ then the plan doc and the READMEs it points to. Last updated 2026-12-12.
   the PCB file), `hardware/pcb/` (schematic PDF, EasyEDA Pro project `.epro`; its `.epcb`
   lists every component, pad net and track, the way to settle a wiring question).
 - **Board rework:** `bringup/BODGES.md`, eight steps, with checks.
+- **Case:** `hardware/case/BRIEF.md`, the brief for the door hinge redesign and the lit door
+  inserts (worked on in its own session).
 
 ## House rules
 
