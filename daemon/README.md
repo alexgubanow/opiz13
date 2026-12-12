@@ -72,6 +72,7 @@ fan runs right now. Changes go straight to the driver, so you hear them at once.
 | ↑ ↓ / PgUp PgDn | point speed ±1 % / ±10 % (in manual mode: the fan's speed) |
 | `[` `]` / `{` `}` | point temperature ±1 °C / ±5 °C (stays between its neighbours) |
 | `,` `.` / `<` `>` | move the whole curve ±1 °C / ±5 °C, shape kept |
+| `c` | clone the other fan's curve onto this one, 5 °C later (then adjust with `,` `.` `<` `>`) |
 | Tab, `1`, `2` | select fan |
 | `m` | mode: curve → manual → full speed → curve |
 | `s` | save to `/etc/opiz13/fan-curves.conf` |

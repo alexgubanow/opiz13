@@ -374,12 +374,12 @@ void draw(const Ui& ui) {
     }
 
     // X axis: a label every 5 or 10 C, whichever fits.
-    std::string axis(static_cast<size_t>(cols), ' ');
+    std::string axis(static_cast<size_t>(cols - 1), ' ');
     const int step = (tmax - tmin) * 4 > gw ? 10 : 5;
     for (int t = tmin; t <= tmax; t += step) {
         const std::string s = std::to_string(t) + "C";
         const int x = left + temp_col(t * 1000) - static_cast<int>(s.size()) / 2;
-        if (x >= 0 && x + static_cast<int>(s.size()) <= cols) axis.replace(static_cast<size_t>(x), s.size(), s);
+        if (x >= 0 && x + static_cast<int>(s.size()) <= cols - 1) axis.replace(static_cast<size_t>(x), s.size(), s);
     }
     out += DIM + axis + RESET + "\x1b[K\r\n";
 
@@ -390,13 +390,17 @@ void draw(const Ui& ui) {
                   ui.temp / 1000.0, ui.fan + 1, to_pct(sel.pwm), ui.point + 1, p.temp / 1000.0, to_pct(p.pwm));
     out += b;
     out += std::string(NOW) + ui.msg + RESET + "\x1b[K\r\n";
-    if (sel.mode == 1)
-        out += std::string(DIM) +
-               " manual: up/down speed 1%  pgup/pgdn 10%   m mode   tab fan   s save   q quit" + RESET;
-    else
-        out += std::string(DIM) +
-               " left/right point  up/down speed 1%  pgup/pgdn 10%  [ ] { } point 1/5C"
-               "  , . < > curve 1/5C  m mode  tab fan  s save  q quit" + RESET;
+    // Two help lines, each cut to the terminal width so nothing wraps.
+    std::string keys = sel.mode == 1
+        ? std::string(" manual: up/down speed 1%  pgup/pgdn 10%")
+        : std::string(" left/right point  up/down speed 1%  pgup/pgdn 10%  [ ] { } point 1/5C");
+    std::string more = sel.mode == 1
+        ? std::string(" m mode  tab fan  s save  q quit")
+        : std::string(" , . < > curve 1/5C  c clone other fan +5C  m mode  tab fan  s save  q quit");
+    const size_t w = static_cast<size_t>(cols - 1);
+    keys.resize(std::min(keys.size(), w));
+    more.resize(std::min(more.size(), w));
+    out += DIM + keys + "\x1b[K\r\n" + more + RESET;
     out += "\x1b[K\x1b[J";
 
     std::fwrite(out.data(), 1, out.size(), stdout);
@@ -446,6 +450,26 @@ void shift_curve(Ui& ui, int dmc) {
             return;
         }
     }
+}
+
+// Copies the other fan's curve onto the selected one, 5 C later: a second fan
+// that follows the first and joins a little after it.
+void clone_curve(Ui& ui) {
+    if (ui.fans.size() < 2) return;
+    Fan& f = ui.fans[ui.fan];
+    const Fan& src = ui.fans[(ui.fan + 1) % ui.fans.size()];
+    const int dmc = std::min(5000, 125000 - src.pts[POINTS - 1].temp);
+    Point pts[POINTS];
+    for (int i = 0; i < POINTS; ++i) pts[i] = {src.pts[i].temp + dmc, src.pts[i].pwm};
+    if (f.mode == 1) f.mode = 2;
+    if (!write_curve(ui.hw, ui.fan, pts)) {
+        ui.msg = "write refused";
+        return;
+    }
+    write_long(ui.hw / pfile(ui.fan, "_enable"), 2);
+    char b[64];
+    std::snprintf(b, sizeof b, "fan%zu curve +%d C", (ui.fan + 1) % ui.fans.size() + 1, dmc / 1000);
+    ui.msg = b;
 }
 
 void cycle_mode(Ui& ui) {
@@ -531,6 +555,7 @@ int main(int argc, char** argv) {
             case '.': shift_curve(ui, +1000); break;
             case '<': shift_curve(ui, -5000); break;
             case '>': shift_curve(ui, +5000); break;
+            case 'c': case 'C': clone_curve(ui); break;
             case 'm': case 'M': cycle_mode(ui); break;
             case 's': case 'S': load(ui.hw, ui.fans); save(ui.fans, ui.msg); break;
             }
