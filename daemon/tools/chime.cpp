@@ -283,6 +283,23 @@ std::optional<std::string> find_buzzer(int n) {
     return std::nullopt;
 }
 
+// Which buzzers play, from /etc/opiz13/chime.conf ("buzzers both|1|2", set with
+// `opiz13-chime buzzers`). Returns -1 for both, else the one buzzer (0 or 1).
+// With one buzzer a tune plays its first voice there and drops the second.
+constexpr const char* CONF = "/etc/opiz13/chime.conf";
+
+int solo_buzzer() {
+    std::ifstream f(CONF);
+    for (std::string line; std::getline(f, line);) {
+        std::istringstream in(line);
+        std::string key, value;
+        if (!(in >> key >> value) || key != "buzzers") continue;   // comment lines fail the key test
+        if (value == "1") return 0;
+        if (value == "2") return 1;
+    }
+    return -1;
+}
+
 class Buzzers {
 public:
     Buzzers() {
@@ -342,19 +359,24 @@ struct Event {
     int hz;   // 0 = silent
 };
 
-// Both voices as one list of tone changes in time order.
+// Both voices as one list of tone changes in time order, each on the buzzer
+// that plays it: voice 1 on buzzer 1 and voice 2 on buzzer 2, or with one buzzer
+// (chime.conf) voice 1 there and voice 2 dropped. Event::voice is the buzzer.
 std::vector<Event> schedule(const Tune& t) {
     std::vector<Event> events;
     const double beat_ns = 60e9 / t.tempo;
+    const int solo = solo_buzzer();
     for (int v = 0; v < VOICES; ++v) {
+        const int buzzer = solo < 0 ? v : (v == 0 ? solo : -1);
+        if (buzzer < 0) continue;
         int64_t at = 0;
         for (const auto& n : t.voice[v]) {
             const auto len = static_cast<int64_t>(n.beats * beat_ns);
             // A short gap at the end of each note: 10 %, 10-40 ms.
             const auto gap = std::clamp<int64_t>(len / 10, 10'000'000, 40'000'000);
             if (n.hz) {
-                events.push_back({at, v, n.hz});
-                events.push_back({at + std::max<int64_t>(len - gap, len / 2), v, 0});
+                events.push_back({at, buzzer, n.hz});
+                events.push_back({at + std::max<int64_t>(len - gap, len / 2), buzzer, 0});
             }
             at += len;
         }
@@ -515,6 +537,7 @@ int sweep(int which, int from, int to, int step) {
 
 void usage() {
     std::cout << "usage: opiz13-chime boot|shutdown|logon|logoff|alarm|err\n"
+                 "       opiz13-chime buzzers [1|2|both]      which buzzers play (default both)\n"
                  "       opiz13-chime list                    sounds, their options, which plays\n"
                  "       opiz13-chime demo [NAME...]          hear every option, named\n"
                  "       opiz13-chime use NAME OPTION|builtin pick one\n"
@@ -572,6 +595,22 @@ int main(int argc, char** argv) {
                 return 0;
             }
             throw std::runtime_error("no file or library sound " + args[1]);
+        }
+        if (cmd == "buzzers") {
+            if (args.size() == 1) {
+                const int solo = solo_buzzer();
+                std::printf("buzzers %s\n", solo < 0 ? "both" : solo == 0 ? "1" : "2");
+                return 0;
+            }
+            if (args.size() != 2 || (args[1] != "1" && args[1] != "2" && args[1] != "both"))
+                throw std::invalid_argument("buzzers [1|2|both]");
+            fs::create_directories(fs::path(CONF).parent_path());
+            std::ofstream out(CONF);
+            out << "# opiz13-chime: which buzzers play. With one, tunes play their first voice there.\n"
+                << "buzzers " << args[1] << "\n";
+            if (!out) throw std::runtime_error(std::string("can't write ") + CONF + " (sudo?)");
+            std::printf("buzzers %s\n", args[1].c_str());
+            return 0;
         }
         if (cmd == "list") {
             for (const auto& b : BUILTINS) {

@@ -163,6 +163,22 @@ password (err), then the right one (logon), then log out (logoff).
 `--pam` answers pam_exec at once and plays in the background, so a login never waits
 for the sound. To undo, put `@include common-auth` back and delete the other lines.
 
+## One buzzer or both
+
+All sounds play on both buzzers by default, two voices. If one buzzer sounds bad, play
+on the other only: each tune then plays its first voice there and drops the second.
+The setting is in `/etc/opiz13/chime.conf` and holds for everything, the boot, PAM and
+alarm sounds included.
+
+```sh
+sudo opiz13-chime tone 2700 500 1   # compare: buzzer 1 ...
+sudo opiz13-chime tone 2700 500 2   # ... and buzzer 2
+sudo opiz13-chime buzzers 1         # only buzzer 1 from now on; also 2, or both
+opiz13-chime buzzers                # which is set
+```
+
+`tone` and `sweep` always use the buzzer you name, so they still test either one.
+
 ## Working on the sounds
 
 Every sound has alternatives in `sounds/` (installed to `/usr/local/share/opiz13/sounds`):
