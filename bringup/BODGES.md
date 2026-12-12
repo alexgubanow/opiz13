@@ -33,7 +33,10 @@ inputs still read the 3.3 V SPI lines, and Q7S comes out at 5 V for step 2.
 The work sits around C13, the 595's 3V3 decoupling capacitor. On the board, C13's 3V3
 pad, a via beside it, pin 10 (MR#) and pin 16 (VCC) form one small node, fed from the
 3V3 net by a single diagonal track. Cut free, that node becomes MR# for step 2, and
-C13's footprint carries both new parts.
+C13's footprint carries both new parts. It is also the hub for every wire of steps 1
+and 2 that touches MR# or the new 5 V feed, and no leg is lifted.
+
+![Steps 1 and 2 done: all wires meet at the C13 footprint, next to U1](photos/bodges-1-2-c13.jpg)
 
 1. Cut the trace from **595 pin 16 (VCC)** right at the pin.
 2. Cut the diagonal 3V3 track that leaves the via next to C13, running away from the
