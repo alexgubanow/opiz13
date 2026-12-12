@@ -50,8 +50,15 @@
 				opiz13,thermal-zone = "cpu-thermal";
 				opiz13,pwm-period-us = <20000>;			/* 50 Hz */
 				opiz13,hysteresis-millicelsius = <3000>;
+				#address-cells = <1>;
+				#size-cells = <0>;
 
-				fan1 {
+				/*
+				 * reg is the hwmon number (fan@0 = pwm1): node order is not
+				 * kept, U-Boot reverses it when it applies the overlay.
+				 */
+				fan@0 {					/* FAN1: header 13, Q6, CN12, LED3 */
+					reg = <0>;
 					gpios = <&pio 2 5 0>;			/* PC5 */
 					/*
 					 * The CPU idles at 55-60 C on its small heatsink: quiet
@@ -62,7 +69,8 @@
 						       <70000 200>, <75000 255>;
 				};
 
-				fan2 {
+				fan@1 {					/* FAN2: header 12, Q4, CN13, LED4 */
+					reg = <1>;
 					gpios = <&pio 2 11 0>;		/* PC11 */
 					/* Joins under real load, as a booster. */
 					opiz13,curve = <67000 0>, <68000 90>, <74000 170>,

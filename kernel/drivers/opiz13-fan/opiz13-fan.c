@@ -529,14 +529,31 @@ static int opiz13_fan_probe(struct platform_device *pdev)
 	fan->period_ns = (u64)period_us * NSEC_PER_USEC;
 	fan->hyst = hyst;
 
+	/*
+	 * Each fan's number comes from its reg, never from node order: U-Boot
+	 * applies overlays with libfdt, which adds every new child node in front
+	 * of the ones already there, so an overlay's fan@0, fan@1 come out
+	 * reversed in the live tree.
+	 */
 	device_for_each_child_node(dev, child) {
 		struct fan_channel *ch;
+		u32 idx;
 
-		if (fan->count == FAN_MAX) {
+		ret = fwnode_property_read_u32(child, "reg", &idx);
+		if (ret) {
 			fwnode_handle_put(child);
-			return dev_err_probe(dev, -EINVAL, "more than %d fans\n", FAN_MAX);
+			return dev_err_probe(dev, ret, "%pfwP: no reg\n", child);
 		}
-		ch = &fan->ch[fan->count];
+		if (idx >= FAN_MAX) {
+			fwnode_handle_put(child);
+			return dev_err_probe(dev, -EINVAL, "%pfwP: reg %u, max %d\n", child, idx,
+					     FAN_MAX - 1);
+		}
+		ch = &fan->ch[idx];
+		if (ch->gpio) {
+			fwnode_handle_put(child);
+			return dev_err_probe(dev, -EINVAL, "fan %u defined twice\n", idx);
+		}
 		ch->parent = fan;
 		ch->mode = MODE_CURVE;
 		ch->t_eval = INT_MIN / 2;
@@ -544,13 +561,15 @@ static int opiz13_fan_probe(struct platform_device *pdev)
 		/* Requested low: every fan starts off. */
 		ch->gpio = devm_fwnode_gpiod_get(dev, child, NULL, GPIOD_OUT_LOW, "opiz13-fan");
 		if (IS_ERR(ch->gpio)) {
+			ret = PTR_ERR(ch->gpio);
+			ch->gpio = NULL;
 			fwnode_handle_put(child);
-			return dev_err_probe(dev, PTR_ERR(ch->gpio), "fan %u: no gpios\n", fan->count);
+			return dev_err_probe(dev, ret, "fan %u: no gpios\n", idx);
 		}
 		/* The timer flips it from interrupt context. */
 		if (gpiod_cansleep(ch->gpio)) {
 			fwnode_handle_put(child);
-			return dev_err_probe(dev, -EINVAL, "fan %u: GPIO can sleep\n", fan->count);
+			return dev_err_probe(dev, -EINVAL, "fan %u: GPIO can sleep\n", idx);
 		}
 
 		ret = fan_parse_curve(dev, child, ch);
@@ -565,6 +584,11 @@ static int opiz13_fan_probe(struct platform_device *pdev)
 	}
 	if (!fan->count)
 		return dev_err_probe(dev, -EINVAL, "no fan child nodes\n");
+	/* hwmon numbers channels 0..count-1: no gaps. */
+	for (unsigned int i = 0; i < fan->count; i++)
+		if (!fan->ch[i].gpio)
+			return dev_err_probe(dev, -EINVAL, "fan %u missing (reg must run 0..%u)\n",
+					     i, fan->count - 1);
 
 	/* Stops the loop and the fans; runs after the hwmon device is gone. */
 	ret = devm_add_action_or_reset(dev, fan_stop, fan);
