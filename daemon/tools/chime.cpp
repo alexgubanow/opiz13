@@ -69,7 +69,8 @@ constexpr const char* LOCK = "/run/opiz13-chime.lock";
 // --- the built-in sounds -----------------------------------------------------------
 
 struct Builtin {
-    const char* name;
+    const char* name;     // the sound: boot, shutdown, ...
+    const char* option;   // its name among the options: play/use take it, like "builtin"
     const char* desc;
     const char* tune;
 };
@@ -77,31 +78,31 @@ struct Builtin {
 // Short and in the buzzers' loud range. Rising for coming up, falling for going
 // away; where there is a second voice, it echoes the first a sixteenth later.
 constexpr Builtin BUILTINS[] = {
-    {"boot", "blip: one short note, ready",
+    {"boot", "blip", "one short note: ready",
      "tempo 120\n"
      "v1: g7/16\n"},
-    {"shutdown", "falling arpeggio",
+    {"shutdown", "falling", "falling arpeggio",
      "tempo 120\n"
      "v1: g7/16 e7/16 c7/16 g6/4\n"
      "v2: r/16 g7/16 e7/16 c7/4\n"},
-    {"logon", "two notes up",
+    {"logon", "up", "two notes up",
      "tempo 140\n"
      "v1: e7/16 a7/8\n"
      "v2: c7/16 e7/8\n"},
-    {"logoff", "two notes down",
+    {"logoff", "down", "two notes down",
      "tempo 140\n"
      "v1: a7/16 e7/8\n"
      "v2: e7/16 c7/8\n"},
     // Overheating: the buzzers take turns, low on buzzer 1, high on the loud
     // buzzer 2. Always both, whatever chime.conf says.
-    {"alarm", "the buzzers take turns, low and high, on both always",
+    {"alarm", "turns", "the buzzers take turns, low and high, on both always",
      "tempo 120\n"
      "buzzers both\n"
      "v1: e7/16 r/16 e7/16 r/16 e7/16 r/16 e7/16 r/16\n"
      "v2: r/16 a7/16 r/16 a7/16 r/16 a7/16 r/16 a7/16\n"},
     // Failed console password: two low buzzes, the buzzers a semitone apart so
     // they clash on purpose.
-    {"err", "two low buzzes, a semitone apart on two buzzers",
+    {"err", "clash", "two low buzzes, a semitone apart on two buzzers",
      "tempo 120\n"
      "v1: c6/8 c6/8\n"
      "v2: c#6/8 c#6/8\n"},
@@ -123,6 +124,18 @@ std::optional<std::string> builtin(const std::string& name) {
     for (const auto& b : BUILTINS)
         if (name == b.name) return std::string(b.tune);
     return std::nullopt;
+}
+
+const Builtin* find_builtin(const std::string& name) {
+    for (const auto& b : BUILTINS)
+        if (name == b.name) return &b;
+    return nullptr;
+}
+
+// "builtin" or the built-in's own option name (blip for boot).
+bool is_builtin_option(const std::string& sound, const std::string& option) {
+    const Builtin* b = find_builtin(sound);
+    return b && (option == "builtin" || option == b->option);
 }
 
 // The compiled-in version, ignoring any override.
@@ -553,7 +566,7 @@ void usage() {
                  "       opiz13-chime buzzers [1|2|both]      which buzzers play (default both)\n"
                  "       opiz13-chime list                    sounds, their options, which plays\n"
                  "       opiz13-chime demo [NAME...]          hear every option, named\n"
-                 "       opiz13-chime use NAME OPTION|builtin pick one\n"
+                 "       opiz13-chime use NAME OPTION         pick one\n"
                  "       opiz13-chime play NAME OPTION|FILE|OPTION\n"
                  "       opiz13-chime tone HZ [MS] [1|2]\n"
                  "       opiz13-chime sweep [1|2] [FROM TO STEP]\n"
@@ -596,9 +609,9 @@ int main(int argc, char** argv) {
         }
         if (cmd == "play") {
             // play NAME OPTION | play FILE | play NAME-OPTION | play OPTION (if only
-            // one sound has it). OPTION may be builtin.
+            // one sound has it). OPTION may be builtin or the built-in's name (blip).
             if (args.size() == 3) {
-                if (args[2] == "builtin") {
+                if (is_builtin_option(args[1], args[2])) {
                     const auto t = compiled_in(args[1]);
                     if (!t) throw std::invalid_argument("no sound " + args[1]);
                     play_text(*t);
@@ -623,16 +636,21 @@ int main(int argc, char** argv) {
                 play_text(read_file(*dir / (args[1] + ".tune")));
                 return 0;
             }
-            std::vector<Option> found;
+            std::vector<std::string> found;   // the tunes
             std::string where;
-            for (const auto& b : BUILTINS)
+            for (const auto& b : BUILTINS) {
+                if (args[1] == b.option) {
+                    found.push_back(b.tune);
+                    where += std::string(where.empty() ? "" : ", ") + b.name;
+                }
                 for (const auto& o : library(b.name))
                     if (o.name == args[1]) {
-                        found.push_back(o);
+                        found.push_back(read_file(o.file));
                         where += std::string(where.empty() ? "" : ", ") + b.name;
                     }
+            }
             if (found.size() == 1) {
-                play_text(read_file(found[0].file));
+                play_text(found[0]);
                 return 0;
             }
             if (found.size() > 1)
@@ -659,7 +677,8 @@ int main(int argc, char** argv) {
         if (cmd == "list") {
             for (const auto& b : BUILTINS) {
                 const auto now = active(b.name);
-                std::printf("%-9s %s", b.name, now == "builtin" ? "[builtin]" : "builtin");
+                const std::string own = b.option;   // the built-in, by its name
+                std::printf("%-9s %s", b.name, now == "builtin" ? ("[" + own + "]").c_str() : own.c_str());
                 for (const auto& o : library(b.name))
                     std::printf("  %s", now == o.name ? ("[" + o.name + "]").c_str() : o.name.c_str());
                 if (now == "custom") std::printf("  [custom]");
@@ -677,10 +696,8 @@ int main(int argc, char** argv) {
             for (const auto& name : names) {
                 const auto builtin_tune = compiled_in(name);
                 if (!builtin_tune) throw std::invalid_argument("no sound " + name);
-                std::string desc;
-                for (const auto& b : BUILTINS)
-                    if (name == b.name) desc = b.desc;
-                std::vector<std::pair<Option, std::string>> all{{{"builtin", desc, {}}, *builtin_tune}};
+                const Builtin* b = find_builtin(name);
+                std::vector<std::pair<Option, std::string>> all{{{b->option, b->desc, {}}, *builtin_tune}};
                 for (const auto& o : library(name)) all.push_back({o, read_file(o.file)});
                 for (const auto& [o, text] : all) {
                     if (g_stop) return 0;
@@ -699,9 +716,9 @@ int main(int argc, char** argv) {
             const std::string& name = args[1];
             if (!compiled_in(name)) throw std::invalid_argument("no sound " + name);
             const auto f = override_file(name);
-            if (args[2] == "builtin") {
+            if (is_builtin_option(name, args[2])) {
                 fs::remove(f);
-                std::printf("%s: builtin\n", name.c_str());
+                std::printf("%s: %s (built-in)\n", name.c_str(), find_builtin(name)->option);
                 return 0;
             }
             for (const auto& o : library(name)) {
