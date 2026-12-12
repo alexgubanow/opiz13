@@ -280,6 +280,15 @@ int main(int argc, char** argv) {
         ret = options_ok ? run_dashboard(o) : 1;
     }
 
+    // The console redraws only its character cells when it gets the display
+    // back, and the OLED's two right-hand columns are outside them (21 x 6 px =
+    // 126 of 128), so stale pixels stay there. What `clear` sends fixes it: the
+    // erase-scrollback (CSI 3 J) makes the console repaint everything, edges too.
+    if (o.console && ::isatty(STDOUT_FILENO)) {
+        static constexpr char CLEAR[] = "\x1b[H\x1b[2J\x1b[3J";
+        (void)!::write(STDOUT_FILENO, CLEAR, sizeof CLEAR - 1);
+    }
+
     // Stopped by a signal (systemd stopping the unit): just exit. Otherwise,
     // after a key, the button or an error, become the next program.
     if (o.exec.empty() || g_stop) return ret;

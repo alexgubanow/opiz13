@@ -203,6 +203,13 @@ Display::Display() {
 }
 
 Display::~Display() {
+    // Blank the panel before the console gets it back. The console redraws only
+    // its character cells (21 x 6 px = 126 of 128 columns), so whatever the
+    // dashboard last drew in the two right-hand columns would stay there.
+    if (map_ && fb_) {
+        std::memset(map_, 0, size_);
+        dirty_all();   // best effort: a destructor must not throw
+    }
     if (map_) ::munmap(map_, size_);
     if (fb_) {
         uint32_t id = fb_;
@@ -224,13 +231,18 @@ void Display::show(const Canvas& c) {
     }
     shown_ = c.pixels();
 
-    // The buffer lives in system memory: tell the driver it changed.
+    if (!dirty_all()) fail("flush framebuffer");
+}
+
+// The buffer lives in system memory: tell the driver it changed (it sends the
+// frame over SPI before the ioctl returns).
+bool Display::dirty_all() {
     drm_clip_rect clip{0, 0, OLED_W, OLED_H};
     drm_mode_fb_dirty_cmd dirty{};
     dirty.fb_id = fb_;
     dirty.num_clips = 1;
     dirty.clips_ptr = ptr(&clip);
-    if (drm_ioctl(fd_, DRM_IOCTL_MODE_DIRTYFB, &dirty) < 0) fail("flush framebuffer");
+    return drm_ioctl(fd_, DRM_IOCTL_MODE_DIRTYFB, &dirty) == 0;
 }
 
 }   // namespace opiz13

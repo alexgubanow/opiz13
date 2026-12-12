@@ -71,6 +71,7 @@ private:
     uint64_t size_ = 0;
     uint8_t* map_ = nullptr;
     std::vector<uint8_t> shown_;   // last frame sent, to skip unchanged ones
+    bool dirty_all();   // flush the whole frame to the panel
 };
 
 }   // namespace opiz13
