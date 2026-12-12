@@ -32,6 +32,7 @@ int main(int argc, char** argv) {
     d.sys.hostname = "opiz13";
     d.sys.ipv4 = {{"end0", "10.0.4.21"}, {"wlan0", "192.168.100.200"}};
     d.sys.users = 2;
+    d.sys.fan_pct = {35, 0};
     for (int i = 0; i < 128; ++i) {
         d.temp_hist.push_back(23.0 + 0.6 * std::sin(i / 15.0));
         d.cpu_hist.push_back(45.0 + 3.0 * std::sin(i / 9.0) + (i > 100 ? 4.0 : 0.0));

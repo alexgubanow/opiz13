@@ -35,6 +35,25 @@ std::optional<double> hottest_zone() {
 // writes utmp (year 2038), so getutent() finds nobody. Each file in
 // /run/systemd/sessions is one session: count the distinct users of the
 // user-class sessions that are still open.
+// Fan speeds from the opiz13-fan driver's hwmon device (pwmN, 0-255).
+std::vector<int> fan_speeds() {
+    std::vector<int> pct;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator("/sys/class/hwmon", ec)) {
+        std::string name;
+        std::ifstream(e.path() / "name") >> name;
+        if (name != "opiz13_fan") continue;
+        for (int n = 1;; ++n) {
+            std::ifstream f(e.path() / ("pwm" + std::to_string(n)));
+            int v;
+            if (!(f >> v)) break;
+            pct.push_back((v * 100 + 127) / 255);
+        }
+        break;
+    }
+    return pct;
+}
+
 int count_users() {
     std::set<std::string> users;
     std::error_code ec;
@@ -93,6 +112,7 @@ SysInfo read_sysinfo() {
     }
 
     s.users = count_users();
+    s.fan_pct = fan_speeds();
     return s;
 }
 

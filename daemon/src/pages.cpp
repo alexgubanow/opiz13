@@ -87,7 +87,13 @@ void env_page(Canvas& c, const Font& f, const DashData& d) {
 
 void sys_page(Canvas& c, const Font& f, const DashData& d) {
     const auto& s = d.sys;
-    row(c, f, 0, "CPU", s.cpu_temp_c ? fmt("%.1f C", *s.cpu_temp_c) : "--");
+    row(c, f, 0, "CPU", s.cpu_temp_c ? fmt("%.1fC", *s.cpu_temp_c) : "--");
+    if (!s.fan_pct.empty()) {   // fan speeds, right-aligned: F 35/0%
+        std::string fans = "F ";
+        for (size_t i = 0; i < s.fan_pct.size(); ++i)
+            fans += (i ? "/" : "") + std::to_string(s.fan_pct[i]);
+        c.text_right(f, OLED_W, ROW0, fans + "%");
+    }
     char load[32];
     std::snprintf(load, sizeof load, "%.2f %.2f %.2f", s.load[0], s.load[1], s.load[2]);
     row(c, f, 1, "LOAD", load);

@@ -19,6 +19,7 @@ struct SysInfo {
     std::string hostname;
     std::vector<std::pair<std::string, std::string>> ipv4;   // interface, address
     int users = 0;                        // distinct logged-in users (logind)
+    std::vector<int> fan_pct;             // opiz13-fan speeds, 0-100; empty without the driver
 };
 
 SysInfo read_sysinfo();
