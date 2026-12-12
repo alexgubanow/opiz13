@@ -118,27 +118,32 @@ int main(int argc, char** argv) {
         DashData d;
         std::unique_ptr<Shift595> sr;
         std::unique_ptr<EnvSensors> env;
-        if (o.sensors) {
-            try {
-                sr = std::make_unique<Shift595>();
-                env = std::make_unique<EnvSensors>(*sr);
-            } catch (const std::exception& e) {
-                env.reset();
-                sr.reset();
-                d.env_error = e.what();
-                std::cerr << "opiz13d: sensors off: " << d.env_error << "\n";
-            }
-        } else {
-            d.env_error = "--no-sensors";
-        }
-        d.env_available = env != nullptr;
-
-        const auto start = std::chrono::steady_clock::now();
+        auto start = std::chrono::steady_clock::now();   // sensors powered since
+        auto next_try = start;
+        if (!o.sensors) d.env_error = "--no-sensors";
         auto next_sample = start;
         Canvas c;
 
         for (long tick = 0; !g_stop; ++tick) {
             const auto now = std::chrono::steady_clock::now();
+
+            // Sensors: (re)try every 10 s until they come up, so a bus or
+            // overlay that is not ready yet at start does not disable them.
+            if (o.sensors && !env && now >= next_try) {
+                next_try = now + 10s;
+                try {
+                    if (!sr) sr = std::make_unique<Shift595>();
+                    env = std::make_unique<EnvSensors>(*sr);
+                    start = now;
+                    d.env_error.clear();
+                    std::cerr << "opiz13d: sensors on\n";
+                } catch (const std::exception& e) {
+                    sr.reset();
+                    if (d.env_error != e.what()) std::cerr << "opiz13d: sensors off: " << e.what() << "\n";
+                    d.env_error = e.what();
+                }
+            }
+            d.env_available = env != nullptr;
             if (env) d.env = env->poll();
             d.ccs811_settling = now - start < CCS811_SETTLE;
             d.sys = read_sysinfo();

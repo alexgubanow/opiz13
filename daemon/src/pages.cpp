@@ -65,8 +65,13 @@ void graph(Canvas& c, const std::deque<double>& h, double min_span) {
 
 void env_page(Canvas& c, const Font& f, const DashData& d) {
     if (!d.env_available) {
-        row(c, f, 0, "", "no sensors");
-        row(c, f, 1, "", d.env_error.substr(0, 16));
+        // The reason, wrapped over the rows below (21 characters each).
+        c.text(f, 0, ROW0, "no sensors:");
+        for (int r = 0; r < 4; ++r) {
+            const size_t at = static_cast<size_t>(r) * 21;
+            if (at >= d.env_error.size()) break;
+            c.text(f, 0, ROW0 + (r + 1) * ROW_STEP, d.env_error.substr(at, 21));
+        }
         return;
     }
     const auto& e = d.env;
