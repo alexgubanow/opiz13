@@ -13,6 +13,59 @@ Our drivers and the device tree overlays that bind them. Drivers are GPL-2.0-onl
 
 More drivers follow (`opiz13-pwr` next), and the overlay grows with them.
 
+## Setting up the box
+
+Two sets of overlays exist, and they don't mix:
+
+| Overlay | Set | Does |
+| --- | --- | --- |
+| `kernel/dts/opiz13.dts` | **board** | 3V3 rail, SPI1 (595 + LEDs on CS0, OLED on CS1), fans, buzzers: binds all our drivers |
+| `bringup/overlays/opiz13-bench-i2c3.dts` | both | I2C3 for the BMP280 and CCS811; still needed with the board overlay, until I2C3 moves into it |
+| `bringup/overlays/opiz13-bench-uart5.dts` | both | UART5: the E18 and the CN8 debug console |
+| `bringup/overlays/opiz13-bench-spi1.dts` | **bench** only | SPI1 as two spidevs for `opiz13-bench`; claims the same bus as `opiz13.dts`: never load both |
+
+`/boot/armbianEnv.txt`, line `user_overlays=`, lists what is loaded; on a box running our
+drivers it should read `opiz13 opiz13-bench-i2c3 opiz13-bench-uart5` (any order).
+
+Everything, from a fresh checkout:
+
+```sh
+sudo apt install linux-headers-current-sunxi64 build-essential
+for d in opiz13-oled opiz13-fan opiz13-tone opiz13-595; do
+    make -C ~/opiz13/kernel/drivers/$d && make -C ~/opiz13/kernel/drivers/$d install
+done
+sudo armbian-add-overlay ~/opiz13/kernel/dts/opiz13.dts
+sudo armbian-add-overlay ~/opiz13/bringup/overlays/opiz13-bench-i2c3.dts
+sudo armbian-add-overlay ~/opiz13/bringup/overlays/opiz13-bench-uart5.dts
+sudo nano /boot/armbianEnv.txt       # check user_overlays=: no opiz13-bench-spi1
+sudo reboot
+```
+
+`make install` puts the modules under `/lib/modules/$(uname -r)/updates` and runs
+`depmod`, so they load at boot when the overlay's nodes appear. Then the userspace
+side: `daemon/README.md`.
+
+After a `git pull`, redo what changed:
+
+| Changed | Redo |
+| --- | --- |
+| `kernel/drivers/<name>/` | `make && sudo make install` in that folder, then reboot (or `rmmod` + `modprobe`) |
+| `kernel/dts/opiz13.dts` | `sudo armbian-add-overlay ~/opiz13/kernel/dts/opiz13.dts`, reboot |
+| `daemon/` | `make && sudo make install` there, then restart the dashboard's mode (`daemon/README.md`) |
+
+`git log -1 --stat` after the pull shows which. A new board overlay often goes with new
+driver code, and the daemon follows both (the overlay switch to `opiz13-595`, for
+example, needed all three).
+
+Checks that the drivers are bound:
+
+```sh
+lsmod | grep opiz13                               # opiz13_oled, _fan, _tone, _595, leds_opiz13
+ls /sys/class/leds/ | grep opiz13                  # ten opiz13:rgb:* LEDs
+gpioinfo | grep -A8 opiz13-595                     # the 595's eight lines
+sudo dmesg | grep -iE 'opiz13|leds-opiz13'         # probe messages and errors
+```
+
 ## The rule every driver here keeps: power before bus
 
 The face board 3V3 rail is off at boot. A line idling high into a part on that rail
@@ -21,16 +74,12 @@ its lines low until it has switched its supply on, and returns them low before
 switching it off. `opiz13-oled` shows the pattern: `oled_power_on()` and
 `oled_power_off()`.
 
-## Build and try opiz13-oled on the box
+## opiz13-oled
+
+Set up as above. To watch it come up by hand, unload it first
+(`sudo rmmod opiz13-oled`, with both dashboard modes stopped), then:
 
 ```sh
-sudo apt install linux-headers-current-sunxi64 build-essential
-
-# swap the bench SPI overlay for this one (both claim SPI1)
-sudo nano /boot/armbianEnv.txt        # drop opiz13-bench-spi1 from user_overlays=
-sudo armbian-add-overlay kernel/dts/opiz13.dts
-sudo reboot
-
 cd ~/opiz13/kernel/drivers/opiz13-oled
 make
 sudo insmod opiz13-oled.ko
@@ -46,8 +95,8 @@ Checks:
 5. `sudo rmmod opiz13-oled`: the display goes dark, then the rail, DC and reset all
    read 0 V again.
 
-`sudo make install` puts the module in place for autoload at boot. While this overlay
-is loaded, `opiz13-bench oled` and `rail` can't run: the driver owns those lines.
+With the board overlay loaded, `opiz13-bench oled` and `rail` can't run: the driver
+owns those lines.
 
 ### Frame rate and phone cameras
 
@@ -97,13 +146,10 @@ of full power a 2-pin fan tends to stall.
 The H616 idles at 55–60 °C on its small heatsink, so both start above that: quiet at
 rest, ramping up under load. The kernel's own critical trip (shutdown) is at 110 °C.
 
+Set up as above; the curves read the `cpu-thermal` zone, so check it exists:
+
 ```sh
 ls /proc/device-tree/thermal-zones/             # must list cpu-thermal
-cd ~/opiz13/kernel/drivers/opiz13-fan && make && sudo make install
-sudo nano /boot/armbianEnv.txt                 # drop opiz13-oled from user_overlays= (opiz13 replaces it)
-sudo rm -f /boot/overlay-user/opiz13-oled.dtbo
-sudo armbian-add-overlay ~/opiz13/kernel/dts/opiz13.dts
-sudo reboot
 ```
 
 It shows up as a standard hwmon device:
@@ -134,13 +180,7 @@ Buzzer 1 is net BUZZ1 (PC10, header 26) and buzzer 2 is BUZZ2 (PC7, header 22). 
 schematic the parts cross over: BUZZ1 drives BUZZER2 (SFN-1207PA5.0) and BUZZ2 drives
 BUZZER1 (YS-MBZ12085C05R42). Both run from 5 V, so there is no rail to switch on first.
 
-```sh
-cd ~/opiz13/kernel/drivers/opiz13-tone && make && sudo make install
-sudo armbian-add-overlay ~/opiz13/kernel/dts/opiz13.dts
-sudo reboot
-```
-
-Checks: `cat /proc/bus/input/devices` lists "OPiZ13 buzzer 1" and "OPiZ13 buzzer 2";
+Set up as above. Checks: `cat /proc/bus/input/devices` lists "OPiZ13 buzzer 1" and "OPiZ13 buzzer 2";
 `printf '\a'` on the console beeps both; `sudo opiz13-chime tone 2700 500 1` and
 `... 2` beep one each: buzzer 1 is the SFN-1207PA5.0 (BUZZER2 on the board), buzzer 2
 the YS-MBZ12085C05R42 (BUZZER1).
@@ -177,11 +217,7 @@ frame; after each frame it waits 300 µs (the WS2816B latches after 280 µs low)
 Both modules build from one directory, since `leds-opiz13` calls into `opiz13-595`.
 They need the Armbian 6.18 kernel headers (gpiochip `set` returning `int`).
 
-```sh
-cd ~/opiz13/kernel/drivers/opiz13-595 && make && sudo make install
-sudo armbian-add-overlay ~/opiz13/kernel/dts/opiz13.dts
-sudo reboot
-```
+Set up as above (one `make` in `drivers/opiz13-595` builds both).
 
 Lines (`gpioinfo` lists the chip as `opiz13-595`):
 

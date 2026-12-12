@@ -19,61 +19,88 @@ How it works:
   the console comes back.
 - **Font:** `image/fonts/opiz13-6x8.psf`, 21 × 8 characters.
 - **Sensors:** powered by setting lines 3 and 4 (`BMP280_PWRON`, `CCS811_PWRON`) on the
-  `opiz13-595` gpiochip, which brings the 3V3 rail up if nothing holds it yet; read over I2C3 (`src/sensors.cpp`, same code as `opiz13-bench sensors`), and
-  switched off again on exit.
+  `opiz13-595` gpiochip, which brings the 3V3 rail up if nothing holds it yet; read
+  over I2C3 (`src/sensors.cpp`, same code as `opiz13-bench sensors`); switched off
+  again on exit. If they can't come up, the ENV page shows why and opiz13d retries
+  every 10 s.
 - **Pages:** `src/pages.cpp` draws from plain data, so `opiz13d-preview` renders them
   off the board (that's `preview.png`).
 
 ## Needs
 
-- `kernel/drivers/opiz13-oled` and, for the sensors, `kernel/drivers/opiz13-595`
-  loaded, with `kernel/dts/opiz13.dts` (OLED on SPI1 CS1, the 595 on CS0).
-- `bringup/overlays/opiz13-bench-i2c3.dts` for the sensors' I2C bus.
-- The font in `/usr/share/consolefonts`, `/usr/local/share/opiz13`, or the repo.
+| What | For | Where |
+| --- | --- | --- |
+| `opiz13-oled` module | the display | `kernel/drivers/opiz13-oled` |
+| `opiz13-595` module | sensor power (ENV page) | `kernel/drivers/opiz13-595` |
+| `opiz13.dts` overlay | binds both drivers | `kernel/dts/opiz13.dts` |
+| `opiz13-bench-i2c3.dts` overlay | the sensors' I2C bus, until I2C3 moves into `opiz13.dts` | `bringup/overlays/` |
+| font | text | `/usr/share/consolefonts`, `/usr/local/share/opiz13`, or the repo |
 
-## Build and run
+## Build and try
 
 ```sh
 sudo apt install clang cmake ninja-build linux-libc-dev
 cd ~/opiz13/daemon
 make && sudo make install
-sudo opiz13d                         # Ctrl-C to stop
+sudo opiz13d                         # in the foreground; Ctrl-C to stop
 sudo opiz13d --page 1                # stay on ENV
 ```
 
+Stop whichever mode is running (below) before trying it in the foreground: only one
+opiz13d can hold the display and the sensor lines.
+
 Options: `--page 1|2|3`, `--interval SECONDS`, `--font PATH`, `--no-sensors`,
-`--console [--exec PROGRAM ARGS...]` (the login screen, below).
+`--console [--exec PROGRAM ARGS...]` (console mode, below).
 
-`sudo make install` puts opiz13d and opiz13-fancurve in /usr/local/bin, the font in
-/usr/local/share/opiz13 and the systemd units in /usr/local/lib/systemd/system;
-`sudo make uninstall` takes them out again.
+`sudo make install` puts opiz13d, opiz13-fancurve and opiz13-chime in /usr/local/bin,
+the font and sounds in /usr/local/share/opiz13 and the systemd units in
+/usr/local/lib/systemd/system; `sudo make uninstall` takes them out again.
 
-There are two ways to run it at boot; pick one, since only one program can drive
-the display.
+## Running it at boot: two modes, pick one
 
-**Always on** (the console never shows on the OLED):
+| | Service mode | Console mode |
+| --- | --- | --- |
+| What you see | the dashboard, always | the dashboard until a key or the button, then the tty1 login; back after logout or a minute idle |
+| Unit | `opiz13d.service` | `getty@tty1` with the drop-in `opiz13-console.conf` |
+| Errors in | `journalctl -u opiz13d` | `journalctl -u getty@tty1` |
+| Restart after `make install` | `sudo systemctl restart opiz13d` | `sudo systemctl restart getty@tty1` |
+
+Both run the same `/usr/local/bin/opiz13d`, and only one may run. The drop-in declares
+`Conflicts=opiz13d.service`, so starting either one stops the other; what's left is
+to keep the service from starting at boot when you use console mode.
+
+**Service mode:**
 
 ```sh
+sudo rm -f /etc/systemd/system/getty@tty1.service.d/opiz13-console.conf   # if console mode was set up
+sudo systemctl daemon-reload && sudo systemctl restart getty@tty1
 sudo systemctl enable --now opiz13d
 ```
 
-**As the login screen** on tty1: the dashboard shows until any key (Ctrl-C too) or
-the face-board button, then the normal login prompt. After logout, or a minute at
-the prompt with nothing typed, the dashboard comes back. If the dashboard can't
-start, the login prompt comes up straight away.
+**Console mode:**
 
 ```sh
-sudo systemctl disable --now opiz13d          # if it was on
+sudo systemctl disable --now opiz13d
 sudo install -D -m 644 opiz13-console.conf /etc/systemd/system/getty@tty1.service.d/opiz13-console.conf
-sudo systemctl daemon-reload
-sudo systemctl restart getty@tty1
+sudo systemctl daemon-reload && sudo systemctl restart getty@tty1
 ```
 
-To go back to the plain login prompt, delete that file, then `daemon-reload` and
-restart `getty@tty1` again.
+Which one is on:
 
-opiz13d and `opiz13-bench` share I2C3 and the GPIO lines, and the bench needs its own
-SPI overlay in place of `opiz13.dts`: stop the service before running bench tests.
+```sh
+systemctl is-enabled opiz13d                                    # enabled = service mode
+ls /etc/systemd/system/getty@tty1.service.d/opiz13-console.conf # present = console mode
+```
+
+If the console dashboard doesn't appear and tty1 goes straight to the login prompt,
+the dashboard failed to start: `journalctl -u getty@tty1 -b | grep opiz13d` says why
+(a `display in use` error means the service is running too).
+
+## opiz13d and opiz13-bench
+
+The bench tools drive the hardware directly through spidev, so they need the bench
+SPI overlay in place of `opiz13.dts` (see `bringup/README.md`), and they share I2C3
+and the GPIO lines with opiz13d. Stop both modes before bench tests.
 
 # opiz13-fancurve
 

@@ -78,7 +78,7 @@ OutputLines::OutputLines(const char* chip_label, const std::map<unsigned, bool>&
     if (chip < 0) fail("open gpiochip");
     const int r = ::ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &req);
     ::close(chip);
-    if (r < 0) fail("request GPIO lines (busy? opiz13-bench or another program)");
+    if (r < 0) fail("request GPIO lines (busy: another opiz13d, service or tty1 console, or opiz13-bench?)");
     fd_ = req.fd;
 }
 

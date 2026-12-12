@@ -137,7 +137,7 @@ Display::Display() {
     fd_ = open_oled_card();
     // The first process to open a card is its master already; this makes it
     // explicit and fails clearly if someone else holds the display.
-    if (drm_ioctl(fd_, DRM_IOCTL_SET_MASTER, nullptr) < 0) fail("become DRM master (display in use?)");
+    if (drm_ioctl(fd_, DRM_IOCTL_SET_MASTER, nullptr) < 0) fail("become DRM master (display in use: another opiz13d, service or tty1 console?)");
 
     // One CRTC, one connector, one mode: ask the driver for them.
     drm_mode_card_res res{};

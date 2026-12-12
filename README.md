@@ -7,7 +7,8 @@ flash an SD card, SSH in, and work up the Linux stack from sysfs to device trees
 kernel drivers and a userspace daemon.
 
 > **Status:** v2 in progress on the `v2` branch. The hardware is brought up and checked
-> (`bringup/`); drivers, image and labs come next.
+> (`bringup/`); drivers for the display, fans, buzzers, 595 and status LEDs exist, the
+> dashboard runs; image and labs come next. Where each part stands: [`STATUS.md`](STATUS.md).
 
 <p align="center">
   <img src="docs/opiz13_open_stack.jpg" width="420" alt="Two OPiZ13 units with doors open, showing the face board">
@@ -26,14 +27,31 @@ status LEDs, plus an SPI OLED and two USB ports behind the doors.
 | `hardware/case/` | Case: `stl/` ready to print, `cad/` STEP and Fusion 360 sources |
 | `hardware/PINOUT.md` | Every pin, bus and signal the software uses |
 | `bringup/` | `opiz13-bench` and `opiz13-ccflash` (C++), bench overlays, [bodge manual](bringup/BODGES.md) |
-| `kernel/` | Our drivers (`opiz13-oled`, `opiz13-fan` so far) and the board overlay |
-| `daemon/` | `opiz13d`, the status daemon: OLED dashboard (C++) |
+| `kernel/` | Our drivers (`opiz13-oled`, `opiz13-fan`, `opiz13-tone`, `opiz13-595` + `leds-opiz13`) and the board overlay |
+| `daemon/` | `opiz13d` (OLED dashboard), `opiz13-fancurve`, `opiz13-chime` (C++) |
 | `image/` | Armbian build config for the SD card image, console fonts for the OLED |
 | `labs/archaeology/` | The v1 kernel module, frozen: its bugs become "find the bug" labs |
 | `docs/` | Photos |
 
 Coming with the next milestones: the other drivers, `lib/`, `selector/` (boot menu),
 `provision/`, and the rest of `labs/`.
+
+## On the box: what is what
+
+Three layers, each built from its own folder:
+
+| Layer | What | Built from | Set up with |
+| --- | --- | --- | --- |
+| Overlays | tell the kernel what is on the face board, and which driver binds it | `kernel/dts/opiz13.dts` (+ two from `bringup/overlays/`) | `armbian-add-overlay`, reboot |
+| Kernel modules | `opiz13-oled` (display), `opiz13-fan`, `opiz13-tone` (buzzers), `opiz13-595` (module power switches) + `leds-opiz13` (status LEDs) | `kernel/drivers/*` | `make && sudo make install` |
+| Programs | `opiz13d` (dashboard: service mode or console mode on tty1, never both), `opiz13-fancurve`, `opiz13-chime` | `daemon/` | `make && sudo make install`, systemd units |
+
+The bring-up tools in `bringup/` (`opiz13-bench`, `opiz13-ccflash`) are a fourth thing:
+they drive the hardware directly, with their own SPI overlay in place of the board
+overlay, so they don't run alongside the drivers.
+
+Setup and "what to redo after a `git pull`": [`kernel/README.md`](kernel/README.md#setting-up-the-box),
+then [`daemon/README.md`](daemon/README.md).
 
 ## Face board
 

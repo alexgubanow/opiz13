@@ -59,7 +59,7 @@ then the plan doc and the READMEs it points to. Last updated 2026-12-12.
 | LED driver `leds-opiz13` (WS2816B chain as LEDs with multicolor-style colour files) | `kernel/drivers/opiz13-595` | written, not yet built or tried on the board (first build hit the missing multicolor class; moved to the plain LED class) |
 | Board overlay (rail, OLED, fans, buzzers, 595 + LEDs) | `kernel/dts/opiz13.dts` | works; the 595 + LED nodes not yet tried |
 | Dashboard `opiz13d` (ENV/SYS/NET, 5 Hz, pages every 8 s) | `daemon/` | works; sensor power now via the `opiz13-595` lines, not yet tried on the board |
-| Dashboard as the tty1 login screen (`--console --exec agetty`) | `daemon/opiz13-console.conf` | works; fix for stale pixels on the right edge not yet confirmed |
+| Dashboard modes: service (`opiz13d.service`) or console (tty1 login screen, `opiz13-console.conf`) | `daemon/` | works; the two now conflict in systemd (only one runs), not yet confirmed on the board; fix for stale pixels on the right edge not yet confirmed |
 | Fan curve editor `opiz13-fancurve` | `daemon/tools/fancurve.cpp` | works; clone/shift and frequency keys not yet confirmed |
 | Sounds `opiz13-chime` (tunes, library, demo/use/list) | `daemon/tools/chime.cpp`, `daemon/sounds/` | works; picks so far: boot = morse-r |
 | Console logon/logoff/err sounds (PAM) and the overheat alarm service | `daemon/README.md` | set-up steps written, not yet confirmed on the board |

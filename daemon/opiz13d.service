@@ -1,5 +1,8 @@
+# Service mode: the OLED dashboard always on, the console never on the OLED.
+# The other mode, console mode, is opiz13-console.conf (a getty@tty1 drop-in);
+# that drop-in conflicts with this unit, so only one of them runs.
 [Unit]
-Description=OPiZ13 status daemon (OLED dashboard)
+Description=OPiZ13 status daemon (OLED dashboard, service mode)
 After=systemd-modules-load.service network-online.target
 Wants=network-online.target
 
