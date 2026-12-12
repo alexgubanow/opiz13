@@ -137,12 +137,10 @@
 				vcc-supply = <&reg_opiz13_3v3>;
 				rotation = <0>;
 				/*
-				 * Panel scan speed: fastest oscillator, about 127 Hz,
-				 * so phone cameras show less banding. Row periods 0xf1:
-				 * with the shorter 0x22 (156 Hz) the console looked
-				 * worse. Tune live in panel_clock / panel_precharge.
+				 * Panel scan speed, about 98 Hz: the bring-up values.
+				 * Tune live in panel_clock / panel_precharge.
 				 */
-				opiz13,clock = <0xf0>;
+				opiz13,clock = <0x80>;
 				opiz13,precharge = <0xf1>;
 			};
 		};

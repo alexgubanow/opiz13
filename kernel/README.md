@@ -49,35 +49,32 @@ Checks:
 `sudo make install` puts the module in place for autoload at boot. While this overlay
 is loaded, `opiz13-bench oled` and `rail` can't run: the driver owns those lines.
 
-### Frame rate: banding on phone cameras
+### Frame rate and phone cameras
 
-The panel scans its 64 rows itself, one at a time, and a phone camera's rolling shutter
-shows that scan as dark bands. A faster scan makes them thinner and fainter. Two SH1106
-settings set the speed, both live in sysfs (defaults in `dts/opiz13.dts`):
+The panel scans its 64 rows itself, about 98 times a second with the defaults. If a phone
+camera shows rolling bands on it, look at the room light first: a dimmed or cheap LED
+lamp flickers, and the camera picks that up across the whole picture, panel included.
+On this board that was the cause; with the lamp off the panel showed no bands at all.
+
+The scan speed can still be tuned live, in the panel's sysfs folder (defaults in
+`dts/opiz13.dts`):
 
 | File | Command | Default | Meaning |
 | --- | --- | --- | --- |
-| `panel_clock` | D5h | `0xf0` | oscillator in the high nibble (`0` = −25 %, `5` = nominal, `f` = +50 %), divide ratio − 1 in the low nibble |
+| `panel_clock` | D5h | `0x80` | oscillator in the high nibble (`0` = −25 %, `5` = nominal, `f` = +50 %), divide ratio − 1 in the low nibble |
 | `panel_precharge` | D9h | `0xf1` | discharge and pre-charge periods per row, 1–15 clocks each; shorter = faster |
-| `panel_frame_hz` | | 127 | read only: estimate from the datasheet's example (104 Hz at 360 kHz, divide 1) |
-
-The driver started with `0x80` / `0xf1`, about 98 Hz. The chip's reset-value row periods
-`0x22` scan faster still (about 156 Hz) but the console looked worse with them in the first
-test, so the default keeps `0xf1`. Try values live while watching through the phone
-camera:
+| `panel_frame_hz` | | 98 | read only: estimate from the datasheet's example (104 Hz at 360 kHz, divide 1) |
 
 ```sh
 cd /sys/bus/spi/drivers/opiz13-oled/spi*/
 cat panel_frame_hz
-echo 0xf0 | sudo tee panel_clock
-echo 0x22 | sudo tee panel_precharge     # shorter rows, ~156 Hz
-echo 0xf1 | sudo tee panel_precharge     # back to the default
-echo 0x80 | sudo tee panel_clock; echo 0xf1 | sudo tee panel_precharge   # the old look
+echo 0xf0 | sudo tee panel_clock         # fastest oscillator, ~127 Hz
+echo 0x80 | sudo tee panel_clock         # back to the default
 ```
 
-Once a pair looks right, put it in `opiz13,clock` / `opiz13,precharge` in the overlay.
-Shorter periods can make the panel a little dimmer or less even; raise the contrast
-(`/sys/class/backlight/*/brightness`) if so.
+Shorter row periods (`0x22`, ~156 Hz with `0xf0`) made console text look worse on this
+panel. A new value lasts until the next enable or reboot; to keep one, put it in
+`opiz13,clock` / `opiz13,precharge` in the overlay.
 
 ## opiz13-fan
 
