@@ -53,8 +53,10 @@ then the plan doc and the READMEs it points to. Last updated 2026-12-12.
 | OLED driver `opiz13-oled` (DRM, SH1106, console) | `kernel/drivers/opiz13-oled` | works; live `panel_clock` / `panel_precharge` in sysfs |
 | Fan driver `opiz13-fan` (soft PWM, curves, hwmon) | `kernel/drivers/opiz13-fan` | works; `reg` numbering fix and `pwmN_freq` built, not yet confirmed on the board |
 | Tone driver `opiz13-tone` (buzzers as EV_SND beepers) | `kernel/drivers/opiz13-tone` | works |
-| Board overlay (rail, OLED, fans, buzzers) | `kernel/dts/opiz13.dts` | works |
-| Dashboard `opiz13d` (ENV/SYS/NET, 5 Hz, pages every 8 s) | `daemon/` | works |
+| 595 driver `opiz13-595` (gpiochip, gate/latch, rail hold) | `kernel/drivers/opiz13-595` | written, not yet built or tried on the board |
+| LED driver `leds-opiz13` (WS2816B chain as multicolor LEDs) | `kernel/drivers/opiz13-595` | written, not yet built or tried on the board |
+| Board overlay (rail, OLED, fans, buzzers, 595 + LEDs) | `kernel/dts/opiz13.dts` | works; the 595 + LED nodes not yet tried |
+| Dashboard `opiz13d` (ENV/SYS/NET, 5 Hz, pages every 8 s) | `daemon/` | works; sensor power now via the `opiz13-595` lines, not yet tried on the board |
 | Dashboard as the tty1 login screen (`--console --exec agetty`) | `daemon/opiz13-console.conf` | works; fix for stale pixels on the right edge not yet confirmed |
 | Fan curve editor `opiz13-fancurve` | `daemon/tools/fancurve.cpp` | works; clone/shift and frequency keys not yet confirmed |
 | Sounds `opiz13-chime` (tunes, library, demo/use/list) | `daemon/tools/chime.cpp`, `daemon/sounds/` | works; picks so far: boot = morse-r |
@@ -67,9 +69,10 @@ Install steps for each part are in `kernel/README.md`, `daemon/README.md` and
 
 ## Next
 
-1. **LED chain:** `leds-opiz13` (WS2816B chain fed from the 595's Q7S, gated by MR# on
-   PC6) together with `opiz13-595` (the shift register as a gpiochip, replacing the
-   daemon's direct SPI access for module power).
+1. **LED chain on the board:** build `kernel/drivers/opiz13-595`, load the new
+   overlay, run the checks in `kernel/README.md` (rail hold and release, LED places
+   and colour order, steady LEDs through OLED traffic, opiz13d sensors on the new
+   lines, rmmod leaves everything dark).
 2. **`opiz13-pwr`** for the 3V3 rail (now the generic fixed regulator), then the
    answer-key overlay on upstream drivers (milestone M1).
 3. **Daemon:** LED effects, QR page to the labs site, plugin API (M4).

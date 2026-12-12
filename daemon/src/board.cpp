@@ -5,7 +5,6 @@
 #include <linux/gpio.h>
 #include <linux/i2c-dev.h>
 #include <linux/i2c.h>
-#include <linux/spi/spidev.h>
 
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -14,7 +13,6 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <stdexcept>
 #include <system_error>
 
@@ -28,18 +26,8 @@ namespace {
     throw std::system_error(errno, std::generic_category(), what);
 }
 
-// The 595 state is shared with opiz13-bench through this file, so a bench
-// command and the daemon agree on which modules are powered.
-constexpr const char* STATE_595 = "/tmp/opiz13-595.state";
-
-uint8_t load_state() {
-    std::ifstream f(STATE_595);
-    unsigned v = 0;
-    if (f >> std::hex >> v) return static_cast<uint8_t>(v);
-    return 0;
-}
-
-std::string main_gpiochip() {
+// The gpiochip whose label starts with `label`.
+std::string find_gpiochip(const char* label) {
     for (const auto& e : fs::directory_iterator("/dev")) {
         const auto name = e.path().filename().string();
         if (name.rfind("gpiochip", 0) != 0) continue;
@@ -47,24 +35,12 @@ std::string main_gpiochip() {
         if (fd < 0) continue;
         gpiochip_info info{};
         const bool match = ::ioctl(fd, GPIO_GET_CHIPINFO_IOCTL, &info) == 0 &&
-                           std::string(info.label).rfind("300b000", 0) == 0;
+                           std::string(info.label).rfind(label, 0) == 0;
         ::close(fd);
         if (match) return e.path().string();
     }
-    throw std::runtime_error("H616 main pinctrl (300b000.pinctrl) not found (run as root?)");
-}
-
-// spidev on SPI1 CS0: the device whose parent is the SPI1 controller (5011000).
-std::string spi1_cs0() {
-    for (const auto& e : fs::directory_iterator("/sys/class/spidev")) {
-        std::error_code ec;
-        const auto dev = fs::canonical(e.path() / "device", ec).string();
-        const auto name = e.path().filename().string();
-        if (!ec && dev.find("5011000.spi") != std::string::npos && name.size() > 2 &&
-            name.compare(name.size() - 2, 2, ".0") == 0)
-            return "/dev/" + name;
-    }
-    throw std::runtime_error("no spidev on SPI1 CS0; is kernel/dts/opiz13.dts loaded?");
+    throw std::runtime_error(std::string("no gpiochip ") + label +
+                             (std::string(label) == CHIP_595 ? " (opiz13-595 loaded?)" : " (run as root?)"));
 }
 
 std::string i2c3() {
@@ -81,7 +57,8 @@ std::string i2c3() {
 
 // --- GPIO -----------------------------------------------------------------------
 
-OutputLines::OutputLines(const std::map<unsigned, bool>& lines, const char* consumer) {
+OutputLines::OutputLines(const char* chip_label, const std::map<unsigned, bool>& lines,
+                         const char* consumer) {
     gpio_v2_line_request req{};
     auto& vals = req.config.attrs[0];
     vals.attr.id = GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
@@ -97,11 +74,11 @@ OutputLines::OutputLines(const std::map<unsigned, bool>& lines, const char* cons
     req.config.num_attrs = 1;
     std::strncpy(req.consumer, consumer, sizeof req.consumer - 1);
 
-    const int chip = ::open(main_gpiochip().c_str(), O_RDWR | O_CLOEXEC);
+    const int chip = ::open(find_gpiochip(chip_label).c_str(), O_RDWR | O_CLOEXEC);
     if (chip < 0) fail("open gpiochip");
     const int r = ::ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &req);
     ::close(chip);
-    if (r < 0) fail("request GPIO lines (opiz13-bench running?)");
+    if (r < 0) fail("request GPIO lines (busy? opiz13-bench or another program)");
     fd_ = req.fd;
 }
 
@@ -116,48 +93,6 @@ void OutputLines::set(unsigned line, bool value) {
     v.mask = 1ULL << (it - lines_.begin());
     v.bits = value ? v.mask : 0;
     if (::ioctl(fd_, GPIO_V2_LINE_SET_VALUES_IOCTL, &v) < 0) fail("set GPIO line");
-}
-
-// --- 595 -------------------------------------------------------------------------
-
-Shift595::Shift595()
-    : gpio_({{LED_GATE, false}, {LATCH_595, false}}, "opiz13d"), state_(load_state()) {
-    const auto path = spi1_cs0();
-    spi_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
-    if (spi_ < 0) fail("open " + path);
-    uint32_t mode = SPI_MODE_0 | SPI_NO_CS;   // CS0 is not routed anyway
-    if (::ioctl(spi_, SPI_IOC_WR_MODE32, &mode) < 0) {
-        mode = SPI_MODE_0;
-        if (::ioctl(spi_, SPI_IOC_WR_MODE32, &mode) < 0) fail("SPI mode");
-    }
-    uint32_t hz = 3'200'000;
-    if (::ioctl(spi_, SPI_IOC_WR_MAX_SPEED_HZ, &hz) < 0) fail("SPI speed");
-}
-
-Shift595::~Shift595() {
-    if (spi_ >= 0) ::close(spi_);
-}
-
-// MR# high, shift one byte, latch, MR# low. Same sequence as opiz13-bench.
-void Shift595::write(uint8_t value) {
-    spi_ioc_transfer t{};
-    t.tx_buf = reinterpret_cast<uintptr_t>(&value);
-    t.len = 1;
-    t.speed_hz = 3'200'000;
-    t.bits_per_word = 8;
-    gpio_.set(LED_GATE, true);
-    const int r = ::ioctl(spi_, SPI_IOC_MESSAGE(1), &t);
-    gpio_.set(LATCH_595, true);
-    gpio_.set(LATCH_595, false);
-    gpio_.set(LED_GATE, false);
-    if (r < 0) fail("SPI transfer to the 595");
-    state_ = value;
-    std::ofstream(STATE_595) << std::hex << unsigned(value) << '\n';
-}
-
-void Shift595::set_bit(int q, bool on) {
-    const uint8_t bit = static_cast<uint8_t>(1u << q);
-    write(on ? (state_ | bit) : (state_ & ~bit));
 }
 
 // --- Button -------------------------------------------------------------------------
@@ -176,7 +111,7 @@ Button::Button() {
     req.config.attrs[0].mask = 1;
     std::strncpy(req.consumer, "opiz13d-button", sizeof req.consumer - 1);
 
-    const int chip = ::open(main_gpiochip().c_str(), O_RDWR | O_CLOEXEC);
+    const int chip = ::open(find_gpiochip(CHIP_MAIN).c_str(), O_RDWR | O_CLOEXEC);
     if (chip < 0) fail("open gpiochip");
     const int r = ::ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &req);
     ::close(chip);

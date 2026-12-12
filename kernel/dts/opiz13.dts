@@ -3,15 +3,21 @@
  * OPiZ13 overlay: the face board on our drivers. It grows one driver at a time.
  *
  * - 3V3 rail: regulator-fixed on PC9 (header 7), off at boot. The OLED driver
- *   switches it on when the display is enabled. opiz13-pwr replaces this
- *   node later.
+ *   switches it on while the display is enabled, opiz13-595 while a module
+ *   or an LED is on. opiz13-pwr replaces this node later.
  * - SPI1: CLK (PH6), MOSI (PH7), CS1 (PH9), all native. MISO (PH8) stays a
  *   plain GPIO for the button.
  * - OLED on CS1: SH1106, 32 MHz, DC = PC8 (header 15), reset = PC14
  *   (header 18, active low).
- * - spidev on CS0: the 74AHCT595 (module power switches, LED chain), driven
- *   from userspace by opiz13d and opiz13-bench until opiz13-595 exists. CS0
- *   is not routed to a pin; MR# (PC6) and the latch (PC15) stay plain GPIOs.
+ * - 74AHCT595 on CS0 (opiz13-595): a gpiochip "opiz13-595" with the module
+ *   power switches (Q1 E18, Q3 BMP280, Q4 CCS811). CS0 is not routed to a
+ *   pin; the driver works the gate (MR#, PC6, header 11) and the latch
+ *   (PC15, header 16) itself, at 3.2 MHz, and holds the 3V3 rail while an
+ *   output is set or an LED is lit.
+ * - Status LEDs on leds-opiz13: the WS2816B chain behind the 595's Q7S, one
+ *   multicolor LED per place (reg = place from the first LED), named
+ *   opiz13:rgb:<what>. 16-bit G, R, B on the wire; opiz13,max-level caps
+ *   the brightest step (0-0xffff, also live in sysfs as max_level).
  * - Fans on opiz13-fan: FAN1 = PC5 (header 13), FAN2 = PC11 (header 12), software
  *   PWM at 50 Hz, each with a speed curve over the CPU temperature (cpu-thermal),
  *   3 C hysteresis on the way down. Curves: <millidegrees C, speed 0-255> pairs,
@@ -122,10 +128,46 @@
 			#size-cells = <0>;
 			status = "okay";
 
-			shift595: spidev@0 {
-				compatible = "rohm,dh2228fv";
+			/*
+			 * 74AHCT595 on CS0 (not routed): the driver gates it with
+			 * MR# and latches it itself. On 5 V (bodge 1), so it keeps
+			 * its outputs while the rail is off.
+			 */
+			shift595: shift-register@0 {
+				compatible = "opiz13,595";
 				reg = <0>;
-				spi-max-frequency = <10000000>;
+				spi-max-frequency = <3200000>;	/* the driver sets this anyway */
+				gate-gpios = <&pio 2 6 0>;	/* PC6, header 11: MR#, high = open */
+				latch-gpios = <&pio 2 15 0>;	/* PC15, header 16: STCP */
+				vcc-supply = <&reg_opiz13_3v3>;	/* for the bus, not the 595 */
+				gpio-controller;
+				#gpio-cells = <2>;
+				gpio-line-names = "Q0", "E18_PWRON", "Q2", "BMP280_PWRON",
+						  "CCS811_PWRON", "Q5", "Q6", "Q7";
+
+				/*
+				 * Status LEDs, WS2816B-2121, data from Q7S (bodge 2).
+				 * reg = place in the chain from the first LED; more
+				 * LEDs on CN9 continue from reg 10.
+				 */
+				leds {
+					compatible = "opiz13,ws2816-chain";
+					opiz13,color-order = "GRB";
+					opiz13,max-level = <0x1000>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					led@0 { reg = <0>; label = "opiz13:rgb:wifi"; };
+					led@1 { reg = <1>; label = "opiz13:rgb:zbee"; };
+					led@2 { reg = <2>; label = "opiz13:rgb:bt"; };
+					led@3 { reg = <3>; label = "opiz13:rgb:eth"; };
+					led@4 { reg = <4>; label = "opiz13:rgb:e18"; };
+					led@5 { reg = <5>; label = "opiz13:rgb:ccs811"; };
+					led@6 { reg = <6>; label = "opiz13:rgb:bmp280"; };
+					led@7 { reg = <7>; label = "opiz13:rgb:sd"; };
+					led@8 { reg = <8>; label = "opiz13:rgb:flash"; };
+					led@9 { reg = <9>; label = "opiz13:rgb:ram"; };
+				};
 			};
 
 			oled@1 {

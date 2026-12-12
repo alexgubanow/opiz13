@@ -8,10 +8,10 @@ Our drivers and the device tree overlays that bind them. Drivers are GPL-2.0-onl
 | `drivers/opiz13-oled/` | DRM driver for the 1.3" SH1106 OLED on SPI1 CS1: `/dev/dri/card*`, `/dev/fb0`, contrast in `/sys/class/backlight` |
 | `drivers/opiz13-fan/` | The two fans: software PWM, a speed curve per fan over the CPU temperature, hwmon interface |
 | `drivers/opiz13-tone/` | The two buzzers as standard beepers (input devices with EV_SND): tones, the console bell; `opiz13-chime` plays tunes on them |
-| `dts/opiz13.dts` | The board overlay: 3V3 rail as a regulator, SPI1 with the OLED on CS1 and a spidev for the 595 on CS0 (until `opiz13-595`), the fans and their curves, the buzzers |
+| `drivers/opiz13-595/` | Two modules. `opiz13-595`: the 74AHCT595 on SPI1 CS0 as gpiochip `opiz13-595` (module power switches). `leds-opiz13`: the WS2816B status LEDs behind its Q7S as multicolor LEDs in `/sys/class/leds` |
+| `dts/opiz13.dts` | The board overlay: 3V3 rail as a regulator, SPI1 with the 595 + LED chain on CS0 and the OLED on CS1, the fans and their curves, the buzzers |
 
-More drivers follow (`opiz13-pwr`, `leds-opiz13`, `opiz13-595`),
-and the overlay grows with them.
+More drivers follow (`opiz13-pwr` next), and the overlay grows with them.
 
 ## The rule every driver here keeps: power before bus
 
@@ -144,3 +144,79 @@ Checks: `cat /proc/bus/input/devices` lists "OPiZ13 buzzer 1" and "OPiZ13 buzzer
 `printf '\a'` on the console beeps both; `sudo opiz13-chime tone 2700 500 1` and
 `... 2` beep one each: buzzer 1 is the SFN-1207PA5.0 (BUZZER2 on the board), buzzer 2
 the YS-MBZ12085C05R42 (BUZZER1).
+
+## opiz13-595 and leds-opiz13
+
+The 74AHCT595 sits on SPI1 CS0, which is not routed to a pin; MR# (PC6) and the latch
+(PC15) are plain GPIOs. `opiz13-595` owns all of it: SPI at 3.2 MHz, the gate and the
+latch, and a hold on the 3V3 rail. Every write is one SPI message under the SPI bus
+lock, so OLED traffic can't get in while the gate is open:
+
+```
+gate (MR#) high -> [LED frame] + 595 state byte -> latch pulse -> gate low
+```
+
+The state byte goes last: while it shifts in, Q7S sends out the frame's last byte
+(the flush byte `opiz13-bench` sends as `0x00`), and then it is what gets latched. An
+outputs-only write is just the state byte. One frame is one SPI transfer, never two:
+every frame byte starts with a high bit, so a pause between transfers would stretch
+an LED pulse.
+
+The 595 itself runs on 5 V and keeps its outputs while the rail is off. Its clock and
+data lines also run into the OLED, which is on the rail, so the driver only shifts
+while it holds the rail. It holds the rail while any output is set or any LED is lit,
+and lets go 3 s after the last one goes off, so a blinking LED trigger doesn't cycle
+the rail. After a cold power-up the outputs are unknown, so the first time anything
+switches the rail on (the OLED, say), the driver writes them all off straight away.
+
+`leds-opiz13` is a child of the 595 in the overlay. It encodes each LED bit as 4 SPI
+bits (`1000` = 0, `1100` = 1), 16 bits per colour in G, R, B order, and sends the whole
+chain as one frame. LED changes only queue a work item, so a burst of them costs one
+frame; after each frame it waits 300 µs (the WS2816B latches after 280 µs low).
+
+Both modules build from one directory, since `leds-opiz13` calls into `opiz13-595`.
+They need the Armbian 6.18 kernel headers (gpiochip `set` returning `int`).
+
+```sh
+cd ~/opiz13/kernel/drivers/opiz13-595 && make && sudo make install
+sudo armbian-add-overlay ~/opiz13/kernel/dts/opiz13.dts
+sudo reboot
+```
+
+Lines (`gpioinfo` lists the chip as `opiz13-595`):
+
+| Line | Name | Switches |
+| --- | --- | --- |
+| 1 | `E18_PWRON` | E18 module power, LED5 |
+| 3 | `BMP280_PWRON` | BMP280 module power, LED11 |
+| 4 | `CCS811_PWRON` | CCS811 module power, LED12 |
+| 0, 2, 5–7 | `Q0`, `Q2`, `Q5`–`Q7` | nothing (Q2 cut in bodge 1) |
+
+LEDs, in chain order: `opiz13:rgb:wifi`, `zbee`, `bt`, `eth`, `e18`, `ccs811`,
+`bmp280`, `sd`, `flash`, `ram`. Each is a multicolor LED: `brightness` 0–255 (what
+triggers drive) and `multi_intensity` as `R G B`, 0–255 each (white by default). A
+component c becomes the 16-bit level c² × max_level / 255², capped by `max_level`
+(default `0x1000` of `0xffff`, `opiz13,max-level` in the overlay, live in sysfs).
+
+```sh
+cd /sys/class/leds/opiz13:rgb:wifi
+echo "0 255 0" | sudo tee multi_intensity
+echo 255 | sudo tee brightness                  # green
+echo heartbeat | sudo tee trigger               # any LED trigger works
+cat /sys/bus/platform/drivers/leds-opiz13/*/max_level
+echo 0x0800 | sudo tee /sys/bus/platform/drivers/leds-opiz13/*/max_level
+```
+
+Checks:
+
+1. After boot with nothing lit: the 3V3 rail reads 0 V unless the OLED is on;
+   `gpioinfo` shows `opiz13-595` with the line names above.
+2. `sudo gpioset BMP280_PWRON=1` (held until Ctrl-C): the rail comes up, LED11
+   lights; Ctrl-C, `sudo gpioset BMP280_PWRON=0` and Ctrl-C again: LED11 goes out
+   and, with the OLED off, the rail drops 3 s later.
+3. Light each LED in turn as above: the right place lights, in the right colour
+   (red, green and blue one at a time catch a wrong `opiz13,color-order`).
+4. With an LED lit, run the dashboard (`sudo opiz13d`): the LED stays steady through
+   OLED traffic, and the sensors still power up (opiz13d now uses these lines).
+5. `sudo rmmod leds-opiz13 opiz13-595`: every LED goes dark, then LED5/11/12, then
+   the rail (if the OLED is off).

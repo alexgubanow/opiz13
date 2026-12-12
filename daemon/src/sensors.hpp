@@ -44,15 +44,24 @@ private:
     uint8_t addr_ = 0;
 };
 
-// Powers both modules through the 595, probes them, and reads them.
+// Powers both modules (595 Q3 and Q4, lines on the opiz13-595 gpiochip), probes
+// them, and reads them. Both go off again when it is destroyed, or when a later
+// member fails to construct.
 class EnvSensors {
 public:
-    explicit EnvSensors(Shift595& sr);
-    ~EnvSensors();   // switches both modules off again
+    EnvSensors();
     EnvReading poll();
 
 private:
-    Shift595& sr_;
+    // On while it lives. Declared first: powered before the bus is touched,
+    // switched off after everything else.
+    struct Power {
+        Power();
+        ~Power();
+        OutputLines lines;
+    };
+
+    Power power_;
     I2cBus bus_;
     Bmp280 bmp_;
     Ccs811 ccs_;

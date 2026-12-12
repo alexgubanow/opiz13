@@ -14,7 +14,8 @@
 // comes up. See opiz13-console.conf.
 //
 // Needs: the opiz13-oled driver (kernel/drivers/opiz13-oled) and the overlay
-// kernel/dts/opiz13.dts, plus opiz13-bench-i2c3 for the sensors. Run as root.
+// kernel/dts/opiz13.dts; for the sensors also opiz13-595 (their power switches)
+// and opiz13-bench-i2c3. Run as root.
 
 #include "board.hpp"
 #include "display.hpp"
@@ -172,7 +173,6 @@ int run_dashboard(const Options& o) {
         // Sensors are optional: without them the ENV page says why. Declared
         // after the display, so they are switched off before the rail goes.
         DashData d;
-        std::unique_ptr<Shift595> sr;
         std::unique_ptr<EnvSensors> env;
         auto start = std::chrono::steady_clock::now();   // sensors powered since
         auto next_try = start;
@@ -189,13 +189,11 @@ int run_dashboard(const Options& o) {
             if (o.sensors && !env && now >= next_try) {
                 next_try = now + 10s;
                 try {
-                    if (!sr) sr = std::make_unique<Shift595>();
-                    env = std::make_unique<EnvSensors>(*sr);
+                    env = std::make_unique<EnvSensors>();
                     start = now;
                     d.env_error.clear();
                     std::cerr << "opiz13d: sensors on\n";
                 } catch (const std::exception& e) {
-                    sr.reset();
                     if (d.env_error != e.what()) std::cerr << "opiz13d: sensors off: " << e.what() << "\n";
                     d.env_error = e.what();
                 }

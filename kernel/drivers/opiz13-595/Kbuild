@@ -1,0 +1,2 @@
+# Both modules build together: leds-opiz13 calls into opiz13-595.
+obj-m += opiz13-595.o leds-opiz13.o

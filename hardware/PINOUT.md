@@ -62,13 +62,16 @@ UART5 stays enabled (CN8 debug console); the E18 is protected by the '1G08 in bo
 | Q7S | LED chain data | WS2816B chain DI (bodge 2), 5 V, MR# low keeps it quiet |
 
 Write sequence: MR# (PC6) high, shift one byte on SPI1 CS0, pulse the latch (PC15), MR#
-low. Nothing shifted with MR# low reaches the LEDs.
+low. Nothing shifted with MR# low reaches the LEDs. Driver: `opiz13-595`, gpiochip
+`opiz13-595`, line n = Qn (`kernel/README.md`).
 
 ## Status LEDs: WS2816B-2121 chain
 
 Order from the first LED: WIFI, ZBEE, BT, ETH, E18, CCS811, BMP280, SD, FLASH, RAM; the
 chain continues on CN9. 48 bits per LED (16-bit G, R, B), sent on SPI1 CS0 at 3.2 MHz,
-4 SPI bits per LED bit (1000 = 0, 1100 = 1), mode 0, plus one 0x00 to flush Q7S.
+4 SPI bits per LED bit (1000 = 0, 1100 = 1), mode 0, plus one byte to flush Q7S
+(`opiz13-595` uses its own state byte, then latches). Driver: `leds-opiz13`,
+`/sys/class/leds/opiz13:rgb:*`.
 
 ## Hardware activity LEDs (no software)
 

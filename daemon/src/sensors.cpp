@@ -115,21 +115,26 @@ bool Ccs811::read(I2cBus& bus, int& eco2, int& tvoc, std::string& note) {
 
 // --- both modules ---------------------------------------------------------------------
 
-EnvSensors::EnvSensors(Shift595& sr) : sr_(sr) {
-    // The 3V3 rail is already up: the OLED driver switched it on when the
-    // display was enabled. Power before bus: modules first, then talk to them.
-    sr_.write(static_cast<uint8_t>(sr_.state() | (1u << Q_BMP280_PWR) | (1u << Q_CCS811_PWR)));
+// Requesting the lines high switches both modules on; opiz13-595 switches the
+// 3V3 rail on first if nothing else holds it.
+EnvSensors::Power::Power()
+    : lines(CHIP_595, {{Q_BMP280_PWR, true}, {Q_CCS811_PWR, true}}, "opiz13d-sensors") {}
+
+// A released line keeps its value, so both go low before the request closes.
+EnvSensors::Power::~Power() {
+    try {
+        lines.set(Q_BMP280_PWR, false);
+        lines.set(Q_CCS811_PWR, false);
+    } catch (...) {
+    }
+}
+
+EnvSensors::EnvSensors() {
+    // Power before bus: power_ is up by now; only then talk to the modules.
     std::this_thread::sleep_for(100ms);   // module LDOs and the CCS811's boot
     bmp_.probe(bus_);
     ccs_.probe(bus_);
     if (ccs_.present()) last_.ccs811_note = "warming up";
-}
-
-EnvSensors::~EnvSensors() {
-    try {
-        sr_.write(static_cast<uint8_t>(sr_.state() & ~((1u << Q_BMP280_PWR) | (1u << Q_CCS811_PWR))));
-    } catch (...) {
-    }
 }
 
 EnvReading EnvSensors::poll() {

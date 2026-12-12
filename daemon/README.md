@@ -18,16 +18,16 @@ How it works:
   frame. While opiz13d holds the display the console stays off it; when it exits,
   the console comes back.
 - **Font:** `image/fonts/opiz13-6x8.psf`, 21 × 8 characters.
-- **Sensors:** powered through the 595 (Q3, Q4) once the display has the 3V3 rail
-  up, read over I2C3 (`src/sensors.cpp`, same code as `opiz13-bench sensors`), and
-  switched off again on exit before the display lets the rail go.
+- **Sensors:** powered by setting lines 3 and 4 (`BMP280_PWRON`, `CCS811_PWRON`) on the
+  `opiz13-595` gpiochip, which brings the 3V3 rail up if nothing holds it yet; read over I2C3 (`src/sensors.cpp`, same code as `opiz13-bench sensors`), and
+  switched off again on exit.
 - **Pages:** `src/pages.cpp` draws from plain data, so `opiz13d-preview` renders them
   off the board (that's `preview.png`).
 
 ## Needs
 
-- `kernel/drivers/opiz13-oled` loaded, with `kernel/dts/opiz13.dts` (OLED on
-  SPI1 CS1, a spidev for the 595 on CS0).
+- `kernel/drivers/opiz13-oled` and, for the sensors, `kernel/drivers/opiz13-595`
+  loaded, with `kernel/dts/opiz13.dts` (OLED on SPI1 CS1, the 595 on CS0).
 - `bringup/overlays/opiz13-bench-i2c3.dts` for the sensors' I2C bus.
 - The font in `/usr/share/consolefonts`, `/usr/local/share/opiz13`, or the repo.
 
@@ -72,8 +72,8 @@ sudo systemctl restart getty@tty1
 To go back to the plain login prompt, delete that file, then `daemon-reload` and
 restart `getty@tty1` again.
 
-opiz13d and `opiz13-bench` share the 595, I2C3 and the GPIO lines: stop the
-service before running bench tests.
+opiz13d and `opiz13-bench` share I2C3 and the GPIO lines, and the bench needs its own
+SPI overlay in place of `opiz13.dts`: stop the service before running bench tests.
 
 # opiz13-fancurve
 
