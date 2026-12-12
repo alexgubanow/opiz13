@@ -21,9 +21,13 @@
  * is a child node with reg = its place in the chain; the frame covers
  * places 0 .. highest reg, undeclared places are sent dark.
  *
- * Each LED is a multicolor LED class device (/sys/class/leds/<label>):
+ * Each LED is an LED class device (/sys/class/leds/<label>) with the files of
+ * a multicolor LED, so it reads the same as one:
  *   brightness        0-255, triggers drive this one
- *   multi_intensity   "R G B", 0-255 each: the colour
+ *   multi_index       "red green blue" (read only)
+ *   multi_intensity   "R G B", 0-255 each: the colour, white by default
+ * It is a plain LED class device underneath because the Armbian kernel is
+ * built without CONFIG_LEDS_CLASS_MULTICOLOR; the class core is always there.
  * A colour component c (brightness * intensity / 255) becomes a 16-bit level
  * c^2 * max_level / 255^2: a square law, close enough to how eyes see, and
  * all 16 bits of the WS2816B used at the dim end. max_level (sysfs on the
@@ -37,13 +41,13 @@
  * What a reader can follow here, top to bottom:
  *   1. the bit encoding
  *   2. rendering and sending a frame
- *   3. LED class glue: brightness_set, max_level in sysfs
+ *   3. LED class glue: brightness_set, the colour files, max_level
  *   4. device tree parsing and the platform driver
  */
 
 #include <linux/cleanup.h>
 #include <linux/delay.h>
-#include <linux/led-class-multicolor.h>
+#include <linux/leds.h>
 #include <linux/math64.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -56,14 +60,16 @@
 #include "opiz13-595.h"
 
 #define CHAIN_MAX_LEDS		64
-#define CHAIN_COLORS		3	/* R, G, B as subled 0, 1, 2 */
+#define CHAIN_COLORS		3	/* R, G, B as colour 0, 1, 2 */
+#define CHAIN_MAX_BRIGHTNESS	255
 #define CHAIN_BYTES_PER_LED	(CHAIN_COLORS * 16 / 2)	/* 2 LED bits per byte */
 #define CHAIN_DEFAULT_LEVEL	0x1000	/* of 0xffff; opiz13-bench used 0x0800 */
 #define CHAIN_RESET_US		300	/* WS2816B: low >= 280 us latches */
 
 struct chain_led {
-	struct led_classdev_mc mc;
-	struct mc_subled sub[CHAIN_COLORS];
+	struct led_classdev cdev;
+	unsigned int brightness;		/* last value set, 0-255 */
+	unsigned int intensity[CHAIN_COLORS];	/* R, G, B, 0-255 */
 	struct opiz13_chain *chain;
 };
 
@@ -74,7 +80,7 @@ struct opiz13_chain {
 
 	struct mutex lock;		/* guards the frame and max_level */
 	u16 max_level;
-	u8 order[CHAIN_COLORS];		/* wire position -> subled (0 R, 1 G, 2 B) */
+	u8 order[CHAIN_COLORS];		/* wire position -> colour (0 R, 1 G, 2 B) */
 	unsigned int len;		/* places in the frame: highest reg + 1 */
 	struct chain_led **at;		/* per place, NULL if not declared */
 	u8 *frame;			/* len * CHAIN_BYTES_PER_LED */
@@ -118,11 +124,17 @@ static int chain_send(struct opiz13_chain *chain, bool dark)
 		struct chain_led *led = dark ? NULL : chain->at[i];
 		u16 level[CHAIN_COLORS] = { 0 };
 
-		if (led)
+		if (led) {
+			unsigned int b = READ_ONCE(led->brightness);
+
 			for (int c = 0; c < CHAIN_COLORS; c++) {
-				level[c] = chain_level(chain, READ_ONCE(led->sub[c].brightness));
+				unsigned int comp = DIV_ROUND_CLOSEST(b * READ_ONCE(led->intensity[c]),
+								      CHAIN_MAX_BRIGHTNESS);
+
+				level[c] = chain_level(chain, comp);
 				lit |= level[c] != 0;
 			}
+		}
 		for (int w = 0; w < CHAIN_COLORS; w++)
 			p = chain_encode16(p, level[chain->order[w]]);
 	}
@@ -165,15 +177,65 @@ static void chain_stop_action(void *data)
 
 /* --- 3. LED class glue ----------------------------------------------------- */
 
-/* May run in atomic context: compute the components, queue the frame. */
+/* May run in atomic context: note the value, queue the frame. */
 static void chain_led_set(struct led_classdev *cdev, enum led_brightness brightness)
 {
-	struct led_classdev_mc *mc = lcdev_to_mccdev(cdev);
-	struct chain_led *led = container_of(mc, struct chain_led, mc);
+	struct chain_led *led = container_of(cdev, struct chain_led, cdev);
 
-	led_mc_calc_color_components(mc, brightness);
+	WRITE_ONCE(led->brightness, min_t(unsigned int, brightness, CHAIN_MAX_BRIGHTNESS));
 	schedule_work(&led->chain->work);
 }
+
+/* The LED's own device: its drvdata is the led_classdev. */
+static struct chain_led *dev_to_chain_led(struct device *dev)
+{
+	struct led_classdev *cdev = dev_get_drvdata(dev);
+
+	return container_of(cdev, struct chain_led, cdev);
+}
+
+static ssize_t multi_index_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "red green blue\n");
+}
+static DEVICE_ATTR_RO(multi_index);
+
+static ssize_t multi_intensity_show(struct device *dev, struct device_attribute *attr,
+				    char *buf)
+{
+	struct chain_led *led = dev_to_chain_led(dev);
+
+	return sysfs_emit(buf, "%u %u %u\n", READ_ONCE(led->intensity[0]),
+			  READ_ONCE(led->intensity[1]), READ_ONCE(led->intensity[2]));
+}
+
+/* "R G B", each 0-255, like the multicolor class's file. */
+static ssize_t multi_intensity_store(struct device *dev, struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct chain_led *led = dev_to_chain_led(dev);
+	unsigned int v[CHAIN_COLORS];
+	char extra;
+
+	if (sscanf(buf, "%u %u %u %c", &v[0], &v[1], &v[2], &extra) != CHAIN_COLORS)
+		return -EINVAL;
+	for (int c = 0; c < CHAIN_COLORS; c++) {
+		if (v[c] > CHAIN_MAX_BRIGHTNESS)
+			return -EINVAL;
+	}
+	for (int c = 0; c < CHAIN_COLORS; c++)
+		WRITE_ONCE(led->intensity[c], v[c]);
+	schedule_work(&led->chain->work);
+	return count;
+}
+static DEVICE_ATTR_RW(multi_intensity);
+
+static struct attribute *chain_led_attrs[] = {
+	&dev_attr_multi_index.attr,
+	&dev_attr_multi_intensity.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(chain_led);
 
 static ssize_t max_level_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
@@ -232,9 +294,6 @@ bad:
 
 static int opiz13_chain_probe(struct platform_device *pdev)
 {
-	static const unsigned int color_id[CHAIN_COLORS] = {
-		LED_COLOR_ID_RED, LED_COLOR_ID_GREEN, LED_COLOR_ID_BLUE,
-	};
 	struct device *dev = &pdev->dev;
 	struct opiz13_chain *chain;
 	struct chain_led *leds;
@@ -301,16 +360,13 @@ static int opiz13_chain_probe(struct platform_device *pdev)
 		fwnode_property_read_u32(child, "reg", &reg);
 		led = chain->at[reg];
 		led->chain = chain;
-		for (int c = 0; c < CHAIN_COLORS; c++) {
-			led->sub[c].color_index = color_id[c];
-			led->sub[c].intensity = 255;
-		}
-		led->mc.num_colors = CHAIN_COLORS;
-		led->mc.subled_info = led->sub;
-		led->mc.led_cdev.max_brightness = 255;
-		led->mc.led_cdev.brightness_set = chain_led_set;
+		for (int c = 0; c < CHAIN_COLORS; c++)
+			led->intensity[c] = CHAIN_MAX_BRIGHTNESS;
+		led->cdev.max_brightness = CHAIN_MAX_BRIGHTNESS;
+		led->cdev.brightness_set = chain_led_set;
+		led->cdev.groups = chain_led_groups;
 
-		ret = devm_led_classdev_multicolor_register_ext(dev, &led->mc, &init);
+		ret = devm_led_classdev_register_ext(dev, &led->cdev, &init);
 		if (ret)
 			return dev_err_probe(dev, ret, "%pfwP: register failed\n", child);
 	}

@@ -15,7 +15,7 @@
  *   (PC15, header 16) itself, at 3.2 MHz, and holds the 3V3 rail while an
  *   output is set or an LED is lit.
  * - Status LEDs on leds-opiz13: the WS2816B chain behind the 595's Q7S, one
- *   multicolor LED per place (reg = place from the first LED), named
+ *   LED per place (reg = place from the first LED, R G B in multi_intensity), named
  *   opiz13:rgb:<what>. 16-bit G, R, B on the wire; opiz13,max-level caps
  *   the brightest step (0-0xffff, also live in sysfs as max_level).
  * - Fans on opiz13-fan: FAN1 = PC5 (header 13), FAN2 = PC11 (header 12), software

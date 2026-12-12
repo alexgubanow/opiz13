@@ -8,7 +8,7 @@ Our drivers and the device tree overlays that bind them. Drivers are GPL-2.0-onl
 | `drivers/opiz13-oled/` | DRM driver for the 1.3" SH1106 OLED on SPI1 CS1: `/dev/dri/card*`, `/dev/fb0`, contrast in `/sys/class/backlight` |
 | `drivers/opiz13-fan/` | The two fans: software PWM, a speed curve per fan over the CPU temperature, hwmon interface |
 | `drivers/opiz13-tone/` | The two buzzers as standard beepers (input devices with EV_SND): tones, the console bell; `opiz13-chime` plays tunes on them |
-| `drivers/opiz13-595/` | Two modules. `opiz13-595`: the 74AHCT595 on SPI1 CS0 as gpiochip `opiz13-595` (module power switches). `leds-opiz13`: the WS2816B status LEDs behind its Q7S as multicolor LEDs in `/sys/class/leds` |
+| `drivers/opiz13-595/` | Two modules. `opiz13-595`: the 74AHCT595 on SPI1 CS0 as gpiochip `opiz13-595` (module power switches). `leds-opiz13`: the WS2816B status LEDs behind its Q7S as LEDs in `/sys/class/leds`, with multicolor-style colour files |
 | `dts/opiz13.dts` | The board overlay: 3V3 rail as a regulator, SPI1 with the 595 + LED chain on CS0 and the OLED on CS1, the fans and their curves, the buzzers |
 
 More drivers follow (`opiz13-pwr` next), and the overlay grows with them.
@@ -193,8 +193,10 @@ Lines (`gpioinfo` lists the chip as `opiz13-595`):
 | 0, 2, 5–7 | `Q0`, `Q2`, `Q5`–`Q7` | nothing (Q2 cut in bodge 1) |
 
 LEDs, in chain order: `opiz13:rgb:wifi`, `zbee`, `bt`, `eth`, `e18`, `ccs811`,
-`bmp280`, `sd`, `flash`, `ram`. Each is a multicolor LED: `brightness` 0–255 (what
-triggers drive) and `multi_intensity` as `R G B`, 0–255 each (white by default). A
+`bmp280`, `sd`, `flash`, `ram`. Each is an LED class device with the files of a
+multicolor LED (the Armbian kernel has no `CONFIG_LEDS_CLASS_MULTICOLOR`, so it is a
+plain LED underneath): `brightness` 0–255 (what triggers drive) and `multi_intensity`
+as `R G B`, 0–255 each (white by default). A
 component c becomes the 16-bit level c² × max_level / 255², capped by `max_level`
 (default `0x1000` of `0xffff`, `opiz13,max-level` in the overlay, live in sysfs).
 

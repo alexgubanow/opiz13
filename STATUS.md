@@ -54,7 +54,7 @@ then the plan doc and the READMEs it points to. Last updated 2026-12-12.
 | Fan driver `opiz13-fan` (soft PWM, curves, hwmon) | `kernel/drivers/opiz13-fan` | works; `reg` numbering fix and `pwmN_freq` built, not yet confirmed on the board |
 | Tone driver `opiz13-tone` (buzzers as EV_SND beepers) | `kernel/drivers/opiz13-tone` | works |
 | 595 driver `opiz13-595` (gpiochip, gate/latch, rail hold) | `kernel/drivers/opiz13-595` | written, not yet built or tried on the board |
-| LED driver `leds-opiz13` (WS2816B chain as multicolor LEDs) | `kernel/drivers/opiz13-595` | written, not yet built or tried on the board |
+| LED driver `leds-opiz13` (WS2816B chain as LEDs with multicolor-style colour files) | `kernel/drivers/opiz13-595` | written, not yet built or tried on the board (first build hit the missing multicolor class; moved to the plain LED class) |
 | Board overlay (rail, OLED, fans, buzzers, 595 + LEDs) | `kernel/dts/opiz13.dts` | works; the 595 + LED nodes not yet tried |
 | Dashboard `opiz13d` (ENV/SYS/NET, 5 Hz, pages every 8 s) | `daemon/` | works; sensor power now via the `opiz13-595` lines, not yet tried on the board |
 | Dashboard as the tty1 login screen (`--console --exec agetty`) | `daemon/opiz13-console.conf` | works; fix for stale pixels on the right edge not yet confirmed |
