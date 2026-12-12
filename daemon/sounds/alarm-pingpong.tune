@@ -1,0 +1,5 @@
+# the buzzers take turns, twice as fast
+tempo 120
+buzzers both
+v1: e7/32 r/32 e7/32 r/32 e7/32 r/32 e7/32 r/32 e7/32 r/32 e7/32 r/32 e7/32 r/32 e7/32 r/32
+v2: r/32 a7/32 r/32 a7/32 r/32 a7/32 r/32 a7/32 r/32 a7/32 r/32 a7/32 r/32 a7/32 r/32 a7/32

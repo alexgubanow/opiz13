@@ -16,6 +16,8 @@
 //   tempo 120              quarter notes per minute (default 120)
 //   v1: c7/8 e7/8 g7/4.    voice 1 (buzzer 1)
 //   v2: r/8 c7/8 e7/4.     voice 2 (buzzer 2); v1:/v2: lines add up in order
+//   buzzers both           play on both buzzers even when chime.conf picks one
+//                          (the alarm: panic is never quiet)
 //
 // A note is a letter a-g, an optional # or b, an octave (a4 = 440 Hz), then
 // /N for its length (1 whole, 2 half, 4 quarter, 8, 16, 32; default 4) and an
@@ -74,10 +76,10 @@ struct Builtin {
 // Short and in the buzzers' loud range. Rising for coming up, falling for going
 // away; the second voice echoes the first a sixteenth later.
 constexpr Builtin BUILTINS[] = {
+    // Just "ready": two notes up.
     {"boot",
      "tempo 120\n"
-     "v1: g6/16 c7/16 e7/16 g7/4\n"
-     "v2: r/16 g6/16 c7/16 e7/4\n"},
+     "v1: c7/16 g7/8\n"},
     {"shutdown",
      "tempo 120\n"
      "v1: g7/16 e7/16 c7/16 g6/4\n"
@@ -90,10 +92,13 @@ constexpr Builtin BUILTINS[] = {
      "tempo 140\n"
      "v1: a7/16 e7/8\n"
      "v2: e7/16 c7/8\n"},
+    // Overheating: the buzzers take turns, low on buzzer 1, high on the loud
+    // buzzer 2. Always both, whatever chime.conf says.
     {"alarm",
      "tempo 120\n"
-     "v1: a7/16 e7/16 a7/16 e7/16 a7/16 e7/16\n"
-     "v2: a6/16 e6/16 a6/16 e6/16 a6/16 e6/16\n"},
+     "buzzers both\n"
+     "v1: e7/16 r/16 e7/16 r/16 e7/16 r/16 e7/16 r/16\n"
+     "v2: r/16 a7/16 r/16 a7/16 r/16 a7/16 r/16 a7/16\n"},
     // Failed console password: two low buzzes, the buzzers a semitone apart so
     // they clash on purpose.
     {"err",
@@ -193,6 +198,7 @@ struct Note {
 
 struct Tune {
     double tempo = 120;
+    bool both = false;   // "buzzers both": ignore the one-buzzer setting
     std::vector<Note> voice[VOICES];
 };
 
@@ -252,6 +258,12 @@ Tune parse_tune(const std::string& text) {
             if (head == "tempo") {
                 if (!(words >> t.tempo) || t.tempo < 20 || t.tempo > 400)
                     throw std::invalid_argument("tempo is 20-400");
+                continue;
+            }
+            if (head == "buzzers") {
+                std::string v;
+                if (!(words >> v) || v != "both") throw std::invalid_argument("buzzers takes only both");
+                t.both = true;
                 continue;
             }
             int v = -1;
@@ -361,11 +373,12 @@ struct Event {
 
 // Both voices as one list of tone changes in time order, each on the buzzer
 // that plays it: voice 1 on buzzer 1 and voice 2 on buzzer 2, or with one buzzer
-// (chime.conf) voice 1 there and voice 2 dropped. Event::voice is the buzzer.
+// (chime.conf) voice 1 there and voice 2 dropped, unless the tune says
+// "buzzers both". Event::voice is the buzzer.
 std::vector<Event> schedule(const Tune& t) {
     std::vector<Event> events;
     const double beat_ns = 60e9 / t.tempo;
-    const int solo = solo_buzzer();
+    const int solo = t.both ? -1 : solo_buzzer();
     for (int v = 0; v < VOICES; ++v) {
         const int buzzer = solo < 0 ? v : (v == 0 ? solo : -1);
         if (buzzer < 0) continue;

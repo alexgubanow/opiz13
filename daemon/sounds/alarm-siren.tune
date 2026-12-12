@@ -1,0 +1,5 @@
+# both buzzers together, high and low (the previous built-in)
+tempo 120
+buzzers both
+v1: a7/16 e7/16 a7/16 e7/16 a7/16 e7/16
+v2: a6/16 e6/16 a6/16 e6/16 a6/16 e6/16

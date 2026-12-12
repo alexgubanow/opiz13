@@ -124,7 +124,8 @@ opiz13-chime print boot             # what a tune plays, as text (no buzzers nee
 
 A tune is plain text: `tempo 120`, then `v1:` and `v2:` lines of notes such as
 `c7/8` (letter, `#` or `b`, octave with a4 = 440 Hz, `/` length, `.` for dotted) and
-`r/4` rests. The buzzers are loudest in octaves 6 and 7. The format is described at the
+`r/4` rests, and optionally `buzzers both` to play on both buzzers even when only one
+is set. The buzzers are loudest in octaves 6 and 7. The format is described at the
 top of `tools/chime.cpp`; `print` shows exactly when each buzzer starts and stops.
 
 Turn the sounds on (after `make && sudo make install`):
@@ -167,8 +168,10 @@ for the sound. To undo, put `@include common-auth` back and delete the other lin
 
 All sounds play on both buzzers by default, two voices. If one buzzer sounds bad, play
 on the other only: each tune then plays its first voice there and drops the second.
-The setting is in `/etc/opiz13/chime.conf` and holds for everything, the boot, PAM and
-alarm sounds included.
+The setting is in `/etc/opiz13/chime.conf` and holds for the boot, shutdown and PAM sounds.
+The alarm is the exception: its tunes say `buzzers both`, so it always plays on both,
+the buzzers taking turns, and an overheating box is never quiet. Any tune can carry
+that line.
 
 ```sh
 sudo opiz13-chime tone 2700 500 1   # compare: buzzer 1 ...
@@ -182,7 +185,7 @@ opiz13-chime buzzers                # which is set
 ## Working on the sounds
 
 Every sound has alternatives in `sounds/` (installed to `/usr/local/share/opiz13/sounds`):
-27 of them, each with a one-line description. Hear them on the box and pick:
+31 of them, each with a one-line description. Hear them on the box and pick:
 
 ```sh
 opiz13-chime list                  # each sound, its options, [the one playing now]
