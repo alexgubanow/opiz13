@@ -22,7 +22,8 @@
  *   3. drawing: XRGB8888 framebuffer -> 1 bit per pixel -> 8-pixel pages
  *   4. the DRM pipeline: plane, CRTC, encoder, connector, and the fbdev
  *      emulation that gives /dev/fb0
- *   5. contrast as a backlight device (/sys/class/backlight)
+ *   5. contrast as a backlight device (/sys/class/backlight), and the
+ *      panel frame rate in sysfs (panel_clock, panel_precharge)
  *   6. SPI driver glue and device tree matching
  */
 
@@ -30,6 +31,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spi/spi.h>
@@ -85,6 +87,13 @@
 
 #define OLED_DEFAULT_CONTRAST	0xcf
 #define OLED_MAX_CONTRAST	255
+/*
+ * Frame rate defaults: oscillator +50 %, divide 1, and the SH1106 reset-value
+ * periods (2 + 2 clocks). About 156 Hz by the datasheet estimate, against
+ * about 98 Hz for the ssd130x-style 0x80 / 0xf1 this driver started with.
+ */
+#define OLED_DEFAULT_CLOCK	0xf0
+#define OLED_DEFAULT_PRECHARGE	0x22
 
 /* Rail ramp time: the JW5026 buck's soft start plus the panel's own reset. */
 #define OLED_RAIL_SETTLE_US	10000
@@ -106,6 +115,10 @@ struct oled_device {
 
 	bool rotate_180;
 	u8 contrast;
+	u8 clock;		/* D5h: oscillator (7:4), divide ratio - 1 (3:0) */
+	u8 precharge;		/* D9h: discharge (7:4), pre-charge (3:0), DCLKs */
+
+	struct mutex lock;	/* one transfer at a time; guards powered */
 	bool powered;
 };
 
@@ -138,16 +151,39 @@ static inline struct oled_plane_state *to_oled_plane_state(struct drm_plane_stat
 
 /* --- 1. Talking to the panel ---------------------------------------------- */
 
+/*
+ * One transfer: D/C, then the bytes. oled->lock makes the pair atomic, since
+ * commands also come from outside the DRM pipeline (backlight, sysfs).
+ */
+static int __oled_write(struct oled_device *oled, int dc, const u8 *buf, size_t len)
+{
+	gpiod_set_value_cansleep(oled->dc, dc);
+	return spi_write(oled->spi, buf, len);
+}
+
 static int oled_write_cmds(struct oled_device *oled, const u8 *cmds, size_t len)
 {
-	gpiod_set_value_cansleep(oled->dc, 0);
-	return spi_write(oled->spi, cmds, len);
+	guard(mutex)(&oled->lock);
+	return __oled_write(oled, 0, cmds, len);
 }
 
 static int oled_write_data(struct oled_device *oled, const u8 *data, size_t len)
 {
-	gpiod_set_value_cansleep(oled->dc, 1);
-	return spi_write(oled->spi, data, len);
+	guard(mutex)(&oled->lock);
+	return __oled_write(oled, 1, data, len);
+}
+
+/*
+ * Commands from outside the DRM pipeline: sent only while the panel is
+ * powered (power before bus), otherwise oled_init applies the stored value
+ * on the next enable.
+ */
+static int oled_write_cmds_live(struct oled_device *oled, const u8 *cmds, size_t len)
+{
+	guard(mutex)(&oled->lock);
+	if (!oled->powered)
+		return 0;
+	return __oled_write(oled, 0, cmds, len);
 }
 
 /* Points the RAM write address at page @page, panel column @x. */
@@ -170,6 +206,7 @@ static int oled_power_on(struct oled_device *oled)
 	struct device *dev = &oled->spi->dev;
 	int ret;
 
+	guard(mutex)(&oled->lock);
 	if (oled->powered)
 		return 0;
 
@@ -191,6 +228,7 @@ static int oled_power_on(struct oled_device *oled)
 
 static void oled_power_off(struct oled_device *oled)
 {
+	guard(mutex)(&oled->lock);
 	if (!oled->powered)
 		return;
 
@@ -207,7 +245,7 @@ static int oled_init(struct oled_device *oled)
 {
 	const u8 cmds[] = {
 		SH1106_DISPLAY_OFF,
-		SH1106_CLOCK, 0x80,			/* divide 1, default oscillator */
+		SH1106_CLOCK, oled->clock,		/* frame rate: see panel_clock */
 		SH1106_MULTIPLEX, OLED_HEIGHT - 1,
 		SH1106_OFFSET, 0x00,
 		SH1106_START_LINE | 0,
@@ -215,7 +253,7 @@ static int oled_init(struct oled_device *oled)
 		SH1106_COM_SCAN | (oled->rotate_180 ? 0x00 : 0x08),
 		SH1106_COM_PINS, 0x12,			/* alternative COM pin layout */
 		SH1106_CONTRAST, oled->contrast,
-		SH1106_PRECHARGE, 0xf1,
+		SH1106_PRECHARGE, oled->precharge,
 		SH1106_VCOMH, 0x40,
 		SH1106_ENTIRE_OFF,
 		SH1106_NORMAL,
@@ -568,8 +606,7 @@ static void oled_encoder_atomic_disable(struct drm_encoder *encoder,
 
 	backlight_disable(oled->bl);
 
-	if (oled->powered)
-		oled_write_cmds(oled, &off, 1);
+	oled_write_cmds_live(oled, &off, 1);
 	oled_power_off(oled);
 }
 
@@ -706,17 +743,113 @@ static int oled_bl_update(struct backlight_device *bl)
 	 * the display is blanked, and that must not become the contrast.
 	 */
 	oled->contrast = bl->props.brightness;
-	if (!oled->powered)
-		return 0;	/* applied by oled_init on the next enable */
-
 	cmds[0] = SH1106_CONTRAST;
 	cmds[1] = backlight_get_brightness(bl);
-	return oled_write_cmds(oled, cmds, sizeof(cmds));
+	return oled_write_cmds_live(oled, cmds, sizeof(cmds));
 }
 
 static const struct backlight_ops oled_bl_ops = {
 	.update_status = oled_bl_update,
 };
+
+/*
+ * --- 5b. Panel timing: the frame rate ---------------------------------------
+ *
+ * The panel scans its 64 rows itself, one at a time. A phone camera's rolling
+ * shutter shows that scan as dark bands; a faster scan makes them thinner and
+ * fainter. Two settings set the speed, both live in the device's sysfs folder
+ * (defaults from the device tree, applied again on every enable):
+ *
+ *   panel_clock      D5h: oscillator in bits 7:4 (0 = -25 %, 5 = nominal,
+ *                    15 = +50 %), divide ratio - 1 in bits 3:0
+ *   panel_precharge  D9h: discharge (7:4) and pre-charge (3:0) periods in
+ *                    display clocks, 1-15 each; shorter rows = faster frames
+ *   panel_frame_hz   read only: the estimate below
+ *
+ * Estimate, from the SH1106 datasheet's example (360 kHz oscillator, divide 1,
+ * 54 clocks per row: 104 Hz): rows take 50 clocks plus both periods.
+ */
+#define OLED_FOSC_HZ	360000
+
+static unsigned int oled_frame_hz(u8 clock, u8 precharge)
+{
+	static const int pct[16] = { -25, -20, -15, -10, -5, 0, 5, 10,
+				     15, 20, 25, 30, 35, 40, 45, 50 };
+	unsigned int fosc = OLED_FOSC_HZ * (100 + pct[clock >> 4]) / 100;
+	unsigned int div = (clock & 0x0f) + 1;
+	unsigned int row = 50 + (precharge >> 4) + (precharge & 0x0f);
+
+	return fosc / (div * row * OLED_HEIGHT);
+}
+
+static ssize_t oled_timing_store(struct device *dev, const char *buf, size_t count,
+				 u8 cmd, u8 *field, bool nibbles_nonzero)
+{
+	struct oled_device *oled = spi_get_drvdata(to_spi_device(dev));
+	u8 v, cmds[2];
+	int ret;
+
+	ret = kstrtou8(buf, 0, &v);
+	if (ret)
+		return ret;
+	/* A period of 0 clocks is invalid on the SH1106. */
+	if (nibbles_nonzero && (!(v & 0x0f) || !(v >> 4)))
+		return -EINVAL;
+
+	*field = v;
+	cmds[0] = cmd;
+	cmds[1] = v;
+	ret = oled_write_cmds_live(oled, cmds, sizeof(cmds));
+	return ret ? ret : count;
+}
+
+static ssize_t panel_clock_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct oled_device *oled = spi_get_drvdata(to_spi_device(dev));
+
+	return sysfs_emit(buf, "0x%02x\n", oled->clock);
+}
+
+static ssize_t panel_clock_store(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct oled_device *oled = spi_get_drvdata(to_spi_device(dev));
+
+	return oled_timing_store(dev, buf, count, SH1106_CLOCK, &oled->clock, false);
+}
+static DEVICE_ATTR_RW(panel_clock);
+
+static ssize_t panel_precharge_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct oled_device *oled = spi_get_drvdata(to_spi_device(dev));
+
+	return sysfs_emit(buf, "0x%02x\n", oled->precharge);
+}
+
+static ssize_t panel_precharge_store(struct device *dev, struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct oled_device *oled = spi_get_drvdata(to_spi_device(dev));
+
+	return oled_timing_store(dev, buf, count, SH1106_PRECHARGE, &oled->precharge, true);
+}
+static DEVICE_ATTR_RW(panel_precharge);
+
+static ssize_t panel_frame_hz_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct oled_device *oled = spi_get_drvdata(to_spi_device(dev));
+
+	return sysfs_emit(buf, "%u\n", oled_frame_hz(oled->clock, oled->precharge));
+}
+static DEVICE_ATTR_RO(panel_frame_hz);
+
+static struct attribute *oled_attrs[] = {
+	&dev_attr_panel_clock.attr,
+	&dev_attr_panel_precharge.attr,
+	&dev_attr_panel_frame_hz.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(oled);
 
 /* --- 6. SPI driver -------------------------------------------------------- */
 
@@ -725,7 +858,7 @@ static int oled_probe(struct spi_device *spi)
 	struct device *dev = &spi->dev;
 	struct backlight_device *bl;
 	struct oled_device *oled;
-	u32 rotation = 0;
+	u32 rotation = 0, clock = OLED_DEFAULT_CLOCK, precharge = OLED_DEFAULT_PRECHARGE;
 	int ret;
 
 	oled = devm_drm_dev_alloc(dev, &oled_drm_driver, struct oled_device, drm);
@@ -735,6 +868,18 @@ static int oled_probe(struct spi_device *spi)
 	oled->spi = spi;
 	oled->contrast = OLED_DEFAULT_CONTRAST;
 	spi_set_drvdata(spi, oled);
+
+	ret = devm_mutex_init(dev, &oled->lock);
+	if (ret)
+		return ret;
+
+	/* Frame rate (see panel_clock): the fastest scan by default. */
+	device_property_read_u32(dev, "opiz13,clock", &clock);
+	device_property_read_u32(dev, "opiz13,precharge", &precharge);
+	if (clock > 0xff || precharge > 0xff || !(precharge & 0x0f) || !(precharge >> 4))
+		return dev_err_probe(dev, -EINVAL, "bad opiz13,clock or opiz13,precharge\n");
+	oled->clock = clock;
+	oled->precharge = precharge;
 
 	/* Standard panel property: 0 or 180 (mounted upside down). */
 	device_property_read_u32(dev, "rotation", &rotation);
@@ -811,6 +956,7 @@ static struct spi_driver oled_spi_driver = {
 	.driver = {
 		.name = DRIVER_NAME,
 		.of_match_table = oled_of_match,
+		.dev_groups = oled_groups,
 	},
 	.id_table = oled_spi_id,
 	.probe = oled_probe,

@@ -49,6 +49,33 @@ Checks:
 `sudo make install` puts the module in place for autoload at boot. While this overlay
 is loaded, `opiz13-bench oled` and `rail` can't run: the driver owns those lines.
 
+### Frame rate: banding on phone cameras
+
+The panel scans its 64 rows itself, one at a time, and a phone camera's rolling shutter
+shows that scan as dark bands. A faster scan makes them thinner and fainter. Two SH1106
+settings set the speed, both live in sysfs (defaults in `dts/opiz13.dts`):
+
+| File | Command | Default | Meaning |
+| --- | --- | --- | --- |
+| `panel_clock` | D5h | `0xf0` | oscillator in the high nibble (`0` = −25 %, `5` = nominal, `f` = +50 %), divide ratio − 1 in the low nibble |
+| `panel_precharge` | D9h | `0x22` | discharge and pre-charge periods per row, 1–15 clocks each; shorter = faster |
+| `panel_frame_hz` | | 156 | read only: estimate from the datasheet's example (104 Hz at 360 kHz, divide 1) |
+
+The driver started with `0x80` / `0xf1`, about 98 Hz. Try values live while watching
+through the phone camera:
+
+```sh
+cd /sys/bus/spi/drivers/opiz13-oled/spi*/
+cat panel_frame_hz
+echo 0xf0 | sudo tee panel_clock
+echo 0x11 | sudo tee panel_precharge     # shortest rows, ~162 Hz; can look dimmer
+echo 0x80 | sudo tee panel_clock; echo 0xf1 | sudo tee panel_precharge   # the old look
+```
+
+Once a pair looks right, put it in `opiz13,clock` / `opiz13,precharge` in the overlay.
+Shorter periods can make the panel a little dimmer or less even; raise the contrast
+(`/sys/class/backlight/*/brightness`) if so.
+
 ## opiz13-fan
 
 Neither fan pin can do PWM, so the driver makes it in software: an hrtimer flips each
