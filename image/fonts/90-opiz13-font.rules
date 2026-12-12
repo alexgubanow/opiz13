@@ -1,0 +1,6 @@
+# The console starts in the kernel's default font when the OLED framebuffer
+# appears, and console-setup only swaps it a couple of seconds later. Load the
+# small font into every text console the moment the framebuffer is registered.
+# Not needed on a kernel with fbcon=font:6x8 (see README).
+ACTION=="add", SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", \
+  RUN+="/bin/sh -c 'for t in 1 2 3 4 5 6; do /usr/bin/setfont -C /dev/tty$t /usr/share/consolefonts/opiz13-6x8.psf; done'"

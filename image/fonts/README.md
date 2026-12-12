@@ -34,5 +34,21 @@ sudo sed -i 's/^FONT=.*//; $a FONT="opiz13-6x8.psf"' /etc/default/console-setup
 sudo setupcon
 ```
 
+That still leaves the kernel's big default font on screen for the first couple of
+seconds of boot, until console-setup runs. A udev rule loads the small one the moment
+the OLED framebuffer appears:
+
+```sh
+sudo cp 90-opiz13-font.rules /etc/udev/rules.d/
+```
+
+On our own image the kernel has the 6×8 font built in (`FONT_6x8`, set by
+`userpatches/extensions/opiz13-kernel.sh`), and the console can start small from its
+first frame:
+
+```sh
+sudo sed -i 's/^extraargs=.*/& fbcon=font:6x8/; t; $a extraargs=fbcon=font:6x8' /boot/armbianEnv.txt
+```
+
 ASCII maps straight through; the fonts carry no Unicode table, so other characters
 show as the kernel's code page 437 glyphs.
