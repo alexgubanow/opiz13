@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (GPL-2.0 OR MIT)
 /*
- * OPiZ13 overlay, first stage: the face board OLED on our opiz13-oled driver.
+ * OPiZ13 overlay: the face board on our drivers. It grows one driver at a time.
  *
  * - 3V3 rail: regulator-fixed on PC9 (header 7), off at boot. The OLED driver
  *   switches it on when the display is enabled. opiz13-pwr replaces this
@@ -12,12 +12,17 @@
  * - spidev on CS0: the 74AHCT595 (module power switches, LED chain), driven
  *   from userspace by opiz13d and opiz13-bench until opiz13-595 exists. CS0
  *   is not routed to a pin; MR# (PC6) and the latch (PC15) stay plain GPIOs.
+ * - Fans on opiz13-fan: FAN1 = PC5 (header 13), FAN2 = PC11 (header 12), as one
+ *   cooling device with states 0 (off), 1 (fan 1), 2 (both). Two active trips
+ *   on the CPU thermal zone switch them, below the passive trip at 60 C where
+ *   the CPU starts to throttle: fan 1 from 50 C, fan 2 from 57 C, each off
+ *   again 4 C lower. Tune with the temperature and hysteresis values below.
  *
  * Replaces opiz13-bench-spi1: load one or the other, never both. GPIO flags
  * are numeric because armbian-add-overlay runs dtc without the C
  * preprocessor: 0 = active high, 1 = active low.
  *
- * Install: sudo armbian-add-overlay opiz13-oled.dts, then reboot.
+ * Install: sudo armbian-add-overlay opiz13.dts, then reboot.
  */
 
 /dts-v1/;
@@ -37,6 +42,13 @@
 				gpio = <&pio 2 9 0>;		/* PC9 */
 				enable-active-high;
 				startup-delay-us = <10000>;	/* JW5026 soft start */
+			};
+
+			opiz13_fan: fan {
+				compatible = "opiz13,fan";
+				fan-gpios = <&pio 2 5 0>,	/* PC5, FAN1 */
+					    <&pio 2 11 0>;	/* PC11, FAN2 */
+				#cooling-cells = <2>;
 			};
 		};
 	};
@@ -74,6 +86,35 @@
 				reset-gpios = <&pio 2 14 1>;	/* PC14, active low */
 				vcc-supply = <&reg_opiz13_3v3>;
 				rotation = <0>;
+			};
+		};
+	};
+
+	fragment@3 {
+		target-path = "/thermal-zones/cpu-thermal";
+		__overlay__ {
+			trips {
+				fan1_on: fan-trip-1 {
+					temperature = <50000>;	/* millidegrees C */
+					hysteresis = <4000>;
+					type = "active";
+				};
+				fan2_on: fan-trip-2 {
+					temperature = <57000>;
+					hysteresis = <4000>;
+					type = "active";
+				};
+			};
+
+			cooling-maps {
+				map-fan1 {
+					trip = <&fan1_on>;
+					cooling-device = <&opiz13_fan 1 1>;
+				};
+				map-fan2 {
+					trip = <&fan2_on>;
+					cooling-device = <&opiz13_fan 2 2>;
+				};
 			};
 		};
 	};

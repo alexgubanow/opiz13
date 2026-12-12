@@ -26,7 +26,7 @@ How it works:
 
 ## Needs
 
-- `kernel/drivers/opiz13-oled` loaded, with `kernel/dts/opiz13-oled.dts` (OLED on
+- `kernel/drivers/opiz13-oled` loaded, with `kernel/dts/opiz13.dts` (OLED on
   SPI1 CS1, a spidev for the 595 on CS0).
 - `bringup/overlays/opiz13-bench-i2c3.dts` for the sensors' I2C bus.
 - The font in `/usr/share/consolefonts`, `/usr/local/share/opiz13`, or the repo.

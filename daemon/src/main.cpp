@@ -8,7 +8,7 @@
 //   NET  hostname, IPv4 address per interface, logged-in users
 //
 // Needs: the opiz13-oled driver (kernel/drivers/opiz13-oled) and the overlay
-// kernel/dts/opiz13-oled.dts, plus opiz13-bench-i2c3 for the sensors. Run as root.
+// kernel/dts/opiz13.dts, plus opiz13-bench-i2c3 for the sensors. Run as root.
 
 #include "board.hpp"
 #include "display.hpp"

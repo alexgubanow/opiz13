@@ -64,7 +64,7 @@ std::string spi1_cs0() {
             name.compare(name.size() - 2, 2, ".0") == 0)
             return "/dev/" + name;
     }
-    throw std::runtime_error("no spidev on SPI1 CS0; is kernel/dts/opiz13-oled.dts loaded?");
+    throw std::runtime_error("no spidev on SPI1 CS0; is kernel/dts/opiz13.dts loaded?");
 }
 
 std::string i2c3() {
