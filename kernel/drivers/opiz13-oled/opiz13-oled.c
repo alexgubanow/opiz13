@@ -88,12 +88,13 @@
 #define OLED_DEFAULT_CONTRAST	0xcf
 #define OLED_MAX_CONTRAST	255
 /*
- * Frame rate defaults: oscillator +50 %, divide 1, and the SH1106 reset-value
- * periods (2 + 2 clocks). About 156 Hz by the datasheet estimate, against
- * about 98 Hz for the ssd130x-style 0x80 / 0xf1 this driver started with.
+ * Frame rate defaults: oscillator +50 %, divide 1, about 127 Hz by the
+ * datasheet estimate (98 Hz with the 0x80 this driver started with). The row
+ * periods stay at 0xf1 (discharge 15, pre-charge 1 clock): the reset value
+ * 0x22 scans faster (156 Hz), but the console looked worse with it.
  */
 #define OLED_DEFAULT_CLOCK	0xf0
-#define OLED_DEFAULT_PRECHARGE	0x22
+#define OLED_DEFAULT_PRECHARGE	0xf1
 
 /* Rail ramp time: the JW5026 buck's soft start plus the panel's own reset. */
 #define OLED_RAIL_SETTLE_US	10000

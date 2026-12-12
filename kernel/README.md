@@ -58,17 +58,20 @@ settings set the speed, both live in sysfs (defaults in `dts/opiz13.dts`):
 | File | Command | Default | Meaning |
 | --- | --- | --- | --- |
 | `panel_clock` | D5h | `0xf0` | oscillator in the high nibble (`0` = −25 %, `5` = nominal, `f` = +50 %), divide ratio − 1 in the low nibble |
-| `panel_precharge` | D9h | `0x22` | discharge and pre-charge periods per row, 1–15 clocks each; shorter = faster |
-| `panel_frame_hz` | | 156 | read only: estimate from the datasheet's example (104 Hz at 360 kHz, divide 1) |
+| `panel_precharge` | D9h | `0xf1` | discharge and pre-charge periods per row, 1–15 clocks each; shorter = faster |
+| `panel_frame_hz` | | 127 | read only: estimate from the datasheet's example (104 Hz at 360 kHz, divide 1) |
 
-The driver started with `0x80` / `0xf1`, about 98 Hz. Try values live while watching
-through the phone camera:
+The driver started with `0x80` / `0xf1`, about 98 Hz. The chip's reset-value row periods
+`0x22` scan faster still (about 156 Hz) but the console looked worse with them in the first
+test, so the default keeps `0xf1`. Try values live while watching through the phone
+camera:
 
 ```sh
 cd /sys/bus/spi/drivers/opiz13-oled/spi*/
 cat panel_frame_hz
 echo 0xf0 | sudo tee panel_clock
-echo 0x11 | sudo tee panel_precharge     # shortest rows, ~162 Hz; can look dimmer
+echo 0x22 | sudo tee panel_precharge     # shorter rows, ~156 Hz
+echo 0xf1 | sudo tee panel_precharge     # back to the default
 echo 0x80 | sudo tee panel_clock; echo 0xf1 | sudo tee panel_precharge   # the old look
 ```
 

@@ -185,7 +185,7 @@ opiz13-chime buzzers                # which is set
 ## Working on the sounds
 
 Every sound has alternatives in `sounds/` (installed to `/usr/local/share/opiz13/sounds`):
-30 of them, each with a one-line description. Hear them on the box and pick:
+26 of them, each with a one-line description. Hear them on the box and pick:
 
 ```sh
 opiz13-chime list                  # each sound, its options, [the one playing now]
