@@ -12,11 +12,11 @@
  * - spidev on CS0: the 74AHCT595 (module power switches, LED chain), driven
  *   from userspace by opiz13d and opiz13-bench until opiz13-595 exists. CS0
  *   is not routed to a pin; MR# (PC6) and the latch (PC15) stay plain GPIOs.
- * - Fans on opiz13-fan: FAN1 = PC5 (header 13), FAN2 = PC11 (header 12), as one
- *   cooling device with states 0 (off), 1 (fan 1), 2 (both). Two active trips
- *   on the CPU thermal zone switch them, below the passive trip at 60 C where
- *   the CPU starts to throttle: fan 1 from 50 C, fan 2 from 57 C, each off
- *   again 4 C lower. Tune with the temperature and hysteresis values below.
+ * - Fans on opiz13-fan: FAN1 = PC5 (header 13), FAN2 = PC11 (header 12), software
+ *   PWM at 50 Hz, each with a speed curve over the CPU temperature (cpu-thermal),
+ *   3 C hysteresis on the way down. Curves: <millidegrees C, speed 0-255> pairs,
+ *   2 to 5 points; editable live as pwmN_auto_pointM_* in its hwmon device.
+ *   Both stay below the 60 C passive trip where the CPU starts to throttle.
  *
  * Replaces opiz13-bench-spi1: load one or the other, never both. GPIO flags
  * are numeric because armbian-add-overlay runs dtc without the C
@@ -44,11 +44,25 @@
 				startup-delay-us = <10000>;	/* JW5026 soft start */
 			};
 
-			opiz13_fan: fan {
+			fans {
 				compatible = "opiz13,fan";
-				fan-gpios = <&pio 2 5 0>,	/* PC5, FAN1 */
-					    <&pio 2 11 0>;	/* PC11, FAN2 */
-				#cooling-cells = <2>;
+				opiz13,thermal-zone = "cpu-thermal";
+				opiz13,pwm-period-us = <20000>;			/* 50 Hz */
+				opiz13,hysteresis-millicelsius = <3000>;
+
+				fan1 {
+					gpios = <&pio 2 5 0>;			/* PC5 */
+					/* Off, then straight to a speed a 2-pin fan keeps turning at. */
+					opiz13,curve = <44000 0>, <45000 90>, <50000 140>,
+						       <55000 200>, <60000 255>;
+				};
+
+				fan2 {
+					gpios = <&pio 2 11 0>;		/* PC11 */
+					/* Joins later, as a booster. */
+					opiz13,curve = <50000 0>, <51000 90>, <55000 160>,
+						       <59000 255>;
+				};
 			};
 		};
 	};
@@ -86,35 +100,6 @@
 				reset-gpios = <&pio 2 14 1>;	/* PC14, active low */
 				vcc-supply = <&reg_opiz13_3v3>;
 				rotation = <0>;
-			};
-		};
-	};
-
-	fragment@3 {
-		target-path = "/thermal-zones/cpu-thermal";
-		__overlay__ {
-			trips {
-				fan1_on: fan-trip-1 {
-					temperature = <50000>;	/* millidegrees C */
-					hysteresis = <4000>;
-					type = "active";
-				};
-				fan2_on: fan-trip-2 {
-					temperature = <57000>;
-					hysteresis = <4000>;
-					type = "active";
-				};
-			};
-
-			cooling-maps {
-				map-fan1 {
-					trip = <&fan1_on>;
-					cooling-device = <&opiz13_fan 1 1>;
-				};
-				map-fan2 {
-					trip = <&fan2_on>;
-					cooling-device = <&opiz13_fan 2 2>;
-				};
 			};
 		};
 	};

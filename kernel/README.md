@@ -6,8 +6,8 @@ Our drivers and the device tree overlays that bind them. Drivers are GPL-2.0-onl
 | Path | What it is |
 | --- | --- |
 | `drivers/opiz13-oled/` | DRM driver for the 1.3" SH1106 OLED on SPI1 CS1: `/dev/dri/card*`, `/dev/fb0`, contrast in `/sys/class/backlight` |
-| `drivers/opiz13-fan/` | The two fans as one thermal cooling device (0 off, 1 fan 1, 2 both), switched by CPU temperature |
-| `dts/opiz13.dts` | The board overlay: 3V3 rail as a regulator, SPI1 with the OLED on CS1 and a spidev for the 595 on CS0 (until `opiz13-595`), the fans and their trip points on the CPU thermal zone |
+| `drivers/opiz13-fan/` | The two fans: software PWM, a speed curve per fan over the CPU temperature, hwmon interface |
+| `dts/opiz13.dts` | The board overlay: 3V3 rail as a regulator, SPI1 with the OLED on CS1 and a spidev for the 595 on CS0 (until `opiz13-595`), the fans and their curves |
 
 More drivers follow (`opiz13-pwr`, `leds-opiz13`, `opiz13-tone`, `opiz13-595`),
 and the overlay grows with them.
@@ -50,20 +50,26 @@ is loaded, `opiz13-bench oled` and `rail` can't run: the driver owns those lines
 
 ## opiz13-fan
 
-The fans as one cooling device: state 0 = both off, 1 = fan 1, 2 = both. The overlay
-adds two active trips to the CPU thermal zone, below its passive trip at 60 °C where
-the CPU starts to throttle:
+Neither fan pin can do PWM, so the driver makes it in software: an hrtimer flips each
+fan's GPIO, 50 Hz, speed 0–255. Every second it reads the `cpu-thermal` zone and sets
+each fan from its own curve, interpolating between points; on the way down it lags by
+3 °C so a fan doesn't hunt around a point. A fan starting from standstill gets one
+second at full speed first.
 
-| Trip | On at | Off below | State |
-| --- | --- | --- | --- |
-| `fan-trip-1` | 50 °C | 46 °C | 1: fan 1 |
-| `fan-trip-2` | 57 °C | 53 °C | 2: both fans |
+The curves in `dts/opiz13.dts` (speed in 0–255):
 
-The kernel's thermal governor reads the CPU temperature and sets the state; the driver
-only switches GPIOs. Tune the numbers in `dts/opiz13.dts`.
+| °C | 44 | 45 | 48 | 50 | 52 | 55 | 57 | 60 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Fan 1 | off | 90 | 120 | 140 | 164 | 200 | 222 | 255 |
+| Fan 2 | off | off | off | off | 107 | 160 | 207 | 255 |
+
+Each curve goes from off straight to 90 (about 35 %) within one degree: below about a third
+of full power a 2-pin fan tends to stall.
+
+Both reach full speed before the CPU's own 60 °C passive trip, where it starts to throttle.
 
 ```sh
-ls /proc/device-tree/thermal-zones/             # must list cpu-thermal, or U-Boot drops the overlay
+ls /proc/device-tree/thermal-zones/             # must list cpu-thermal
 cd ~/opiz13/kernel/drivers/opiz13-fan && make && sudo make install
 sudo nano /boot/armbianEnv.txt                 # drop opiz13-oled from user_overlays= (opiz13 replaces it)
 sudo rm -f /boot/overlay-user/opiz13-oled.dtbo
@@ -71,14 +77,18 @@ sudo armbian-add-overlay ~/opiz13/kernel/dts/opiz13.dts
 sudo reboot
 ```
 
-Checks:
+It shows up as a standard hwmon device:
 
-1. Right after boot, both fans are off (below 50 °C). Fan 1 still blips for 1–2 s
-   while U-Boot starts; that's before Linux.
-2. `grep -l opiz13-fan /sys/class/thermal/cooling_device*/type` finds the device;
-   its `cur_state` follows the CPU temperature (the zone whose `type` is `cpu-thermal`,
-   usually `/sys/class/thermal/thermal_zone0/temp`).
-3. Load the CPU (`stress-ng --cpu 4 --timeout 120`, or `yes > /dev/null &` four
-   times): fan 1 starts at 50 °C, fan 2 at 57 °C, and they stop again 4 °C lower.
-4. `echo 2 | sudo tee /sys/class/thermal/cooling_deviceN/cur_state` forces both on
-   until the governor's next decision.
+```sh
+sensors opiz13_fan-isa-0000                     # or: grep -l opiz13_fan /sys/class/hwmon/*/name
+cd /sys/class/hwmon/hwmonN                     # the one whose name is opiz13_fan
+cat temp1_input pwm1 pwm2                       # source temperature, current speeds
+echo 1 | sudo tee pwm1_enable                   # manual: then echo 128 > pwm1
+echo 2 | sudo tee pwm1_enable                   # back to the curve (0 = full speed)
+echo 52000 | sudo tee pwm1_auto_point3_temp     # move a curve point, live
+```
+
+Checks: both fans still below 44 °C; under load (`yes > /dev/null &` four times)
+fan 1 starts with a 1 s burst, then settles at its curve speed and rises with the
+temperature, fan 2 joins above 50 °C; the fan LEDs dim with the speed. Fan 1 still
+blips for 1–2 s while U-Boot starts, before Linux.

@@ -1,165 +1,591 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * opiz13-fan: the OPiZ13 face board's two fans as one thermal cooling device.
+ * opiz13-fan: the OPiZ13 face board fans, each with its own temperature curve.
  *
- * Each fan is a 5 V fan switched by an AP2302B MOSFET whose gate hangs on an
- * Orange Pi GPIO: FAN1 = PC5 (header 13), FAN2 = PC11 (header 12). On or off
- * only: neither pin can do PWM. The fans run from 5 V, not from the switchable
- * 3V3 rail, so unlike the OLED there is no supply to sequence.
+ * Each fan is a 2-pin 5 V fan on a low-side AP2302B MOSFET whose gate hangs on
+ * an Orange Pi GPIO: FAN1 = PC5 (header 13), FAN2 = PC11 (header 12). Neither
+ * pin has a PWM function, so the driver makes PWM in software: an hrtimer
+ * flips the GPIO at the end of every on and off phase (the pattern of the
+ * kernel's pwm-gpio driver). 50 Hz by default; slow, but a 2-pin fan does not
+ * care, and it costs about 100 timer interrupts a second per fan.
  *
- * Cooling states: 0 = both off, 1 = fan 1 on, 2 = both on (state n switches
- * on the first n fans in the device tree). The device tree maps the states to
- * trip points of the CPU thermal zone; the kernel's thermal governor then
- * picks the state from the CPU temperature. Nothing in this driver reads a
- * temperature.
+ * Every second a work item reads a thermal zone (cpu-thermal by default) and
+ * sets each fan's duty from its curve:
  *
- * What a reader can follow here:
- *   1. GPIOs from the device tree, as one array ("fan-gpios")
- *   2. a thermal cooling device: three callbacks, max/get/set state
- *   3. fans off on unload, shutdown and reboot
+ *   speed (0-255)
+ *     255 |                      ________
+ *         |                    /
+ *     160 |            ______/
+ *         |          /
+ *     100 |   ______/
+ *       0 |__/
+ *         +---------------------------------- temperature
+ *            45   50     55     62      70
  *
- * Userspace sees it as /sys/class/thermal/cooling_deviceN (type "opiz13-fan"):
- * cur_state shows the state, and writing it overrides the governor until the
- * next temperature change.
+ * Points between are interpolated linearly; below the first point the speed is
+ * the first point's, above the last the last point's. Falling temperatures use
+ * the curve a few degrees late (hysteresis), so a fan does not start and stop
+ * around one point. A fan starting from standstill gets one second at full
+ * speed first, so it starts even at a low duty.
+ *
+ * Userspace sees a standard hwmon device (sensors, /sys/class/hwmon/hwmonN):
+ *   temp1_input, temp1_label     the source temperature
+ *   pwmN                         current duty 0-255 (writable in manual mode)
+ *   pwmN_enable                  0 full speed, 1 manual, 2 curve (default)
+ *   pwmN_auto_pointM_temp/_pwm   the curve, M = 1..5, editable live
+ *
+ * What a reader can follow here, top to bottom:
+ *   1. software PWM: an hrtimer and a GPIO
+ *   2. the curve: interpolation, hysteresis, spin-up
+ *   3. the control loop: a delayed work item and a thermal zone
+ *   4. hwmon: standard attributes plus the curve points
+ *   5. device tree parsing and the platform driver
  */
 
-#include <linux/bitmap.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/hrtimer.h>
+#include <linux/hwmon-sysfs.h>
+#include <linux/hwmon.h>
+#include <linux/jiffies.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
+#include <linux/spinlock.h>
 #include <linux/thermal.h>
+#include <linux/workqueue.h>
+
+#define FAN_MAX			2
+#define CURVE_POINTS		5
+#define PWM_MAX			255
+
+#define DEFAULT_PERIOD_US	20000	/* 50 Hz */
+#define DEFAULT_HYST_MC		3000	/* 3 C */
+#define MIN_PHASE_NS		200000	/* shortest on or off phase: 200 us */
+#define KICK_TIME		HZ	/* full speed for 1 s when starting */
+#define UPDATE_INTERVAL		HZ
+
+enum fan_mode {
+	MODE_FULL = 0,		/* hwmon convention: 0 = no control, full speed */
+	MODE_MANUAL = 1,
+	MODE_CURVE = 2,
+};
+
+struct curve_point {
+	int temp;		/* millidegrees C */
+	u8 pwm;			/* 0-255 */
+};
+
+struct opiz13_fan;
+
+struct fan_channel {
+	struct opiz13_fan *parent;
+	struct gpio_desc *gpio;
+
+	/* Software PWM. Touched from the hrtimer, so under a spinlock. */
+	struct hrtimer timer;
+	spinlock_t pwm_lock;
+	bool level;
+	ktime_t on_time, off_time;
+
+	/* Control. Under parent->lock. */
+	u8 duty;			/* applied now */
+	enum fan_mode mode;
+	u8 manual;			/* pwmN in manual mode */
+	struct curve_point curve[CURVE_POINTS];
+	int t_eval;			/* temperature the curve is read at */
+	unsigned long kick_until;	/* jiffies; 0 = no kick running */
+};
 
 struct opiz13_fan {
 	struct device *dev;
-	struct gpio_descs *fans;
-	struct mutex lock;		/* serialises state changes */
-	unsigned long state;
+	struct mutex lock;
+	struct delayed_work work;
+	struct thermal_zone_device *tz;
+	const char *tz_name;
+	u64 period_ns;
+	int hyst;
+	int temp;			/* last source temperature */
+	bool temp_ok;
+	unsigned int count;
+	struct fan_channel ch[FAN_MAX];
 };
 
-static int opiz13_fan_apply(struct opiz13_fan *fan, unsigned long state)
+/* --- 1. Software PWM ------------------------------------------------------ */
+
+static enum hrtimer_restart fan_pwm_timer(struct hrtimer *t)
 {
-	DECLARE_BITMAP(values, 32) = { 0 };
+	struct fan_channel *ch = container_of(t, struct fan_channel, timer);
+	ktime_t next;
+
+	guard(spinlock_irqsave)(&ch->pwm_lock);
+
+	ch->level = !ch->level;
+	gpiod_set_value(ch->gpio, ch->level);
+	next = ch->level ? ch->on_time : ch->off_time;
+	hrtimer_forward(t, hrtimer_get_expires(t), next);
+	return HRTIMER_RESTART;
+}
+
+/*
+ * Applies a duty of 0-255. 0 and 255 are plain GPIO levels with the timer
+ * stopped; anything between runs the timer, with both phases kept at least
+ * MIN_PHASE_NS long. Process context only (it may wait for the timer).
+ */
+static void fan_set_duty(struct fan_channel *ch, u8 duty)
+{
+	u64 period = ch->parent->period_ns;
+	u64 on = div_u64(period * duty, PWM_MAX);
+
+	if (duty && on < MIN_PHASE_NS)
+		on = MIN_PHASE_NS;
+	if (duty < PWM_MAX && period - on < MIN_PHASE_NS)
+		on = period - MIN_PHASE_NS;
+
+	hrtimer_cancel(&ch->timer);
+
+	scoped_guard(spinlock_irqsave, &ch->pwm_lock) {
+		ch->on_time = ns_to_ktime(on);
+		ch->off_time = ns_to_ktime(period - on);
+		ch->level = duty > 0;
+		gpiod_set_value(ch->gpio, ch->level);
+	}
+	ch->duty = duty;
+
+	if (duty > 0 && duty < PWM_MAX)
+		hrtimer_start(&ch->timer, ch->on_time, HRTIMER_MODE_REL);
+}
+
+/* --- 2. The curve ---------------------------------------------------------- */
+
+static u8 curve_lookup(const struct curve_point *c, int temp)
+{
+	int i;
+
+	if (temp <= c[0].temp)
+		return c[0].pwm;
+
+	for (i = 1; i < CURVE_POINTS; i++) {
+		if (temp <= c[i].temp) {
+			int dt = c[i].temp - c[i - 1].temp;
+			int dp = c[i].pwm - c[i - 1].pwm;
+
+			if (dt <= 0)
+				return c[i].pwm;
+			return c[i - 1].pwm + dp * (temp - c[i - 1].temp) / dt;
+		}
+	}
+	return c[CURVE_POINTS - 1].pwm;
+}
+
+/*
+ * Rising: read the curve at the temperature. Falling: let the reading lag by
+ * up to the hysteresis, so the fan slows down a few degrees later than it
+ * sped up.
+ */
+static u8 fan_curve_target(struct fan_channel *ch, int temp)
+{
+	int hyst = ch->parent->hyst;
+
+	ch->t_eval = max(temp, min(ch->t_eval, temp + hyst));
+	return curve_lookup(ch->curve, ch->t_eval);
+}
+
+/* Sets the fan's speed for its mode; parent->lock held. */
+static void fan_update(struct fan_channel *ch)
+{
+	struct opiz13_fan *fan = ch->parent;
+	u8 target;
+
+	switch (ch->mode) {
+	case MODE_FULL:
+		target = PWM_MAX;
+		break;
+	case MODE_MANUAL:
+		target = ch->manual;
+		break;
+	default:
+		/* No temperature: run full rather than guess. */
+		target = fan->temp_ok ? fan_curve_target(ch, fan->temp) : PWM_MAX;
+		break;
+	}
+
+	/* Spin-up: from standstill to a partial speed, run full for a moment. */
+	if (ch->kick_until && time_before(jiffies, ch->kick_until) && target)
+		return;
+	ch->kick_until = 0;
+	if (ch->duty == 0 && target > 0 && target < PWM_MAX) {
+		ch->kick_until = jiffies + KICK_TIME;
+		target = PWM_MAX;
+	}
+
+	if (target != ch->duty)
+		fan_set_duty(ch, target);
+}
+
+/* --- 3. Control loop --------------------------------------------------------- */
+
+static void fan_read_temp(struct opiz13_fan *fan)
+{
+	int temp, ret;
+
+	if (!fan->tz) {
+		fan->tz = thermal_zone_get_zone_by_name(fan->tz_name);
+		if (IS_ERR(fan->tz)) {
+			fan->tz = NULL;
+			fan->temp_ok = false;
+			return;
+		}
+	}
+
+	ret = thermal_zone_get_temp(fan->tz, &temp);
+	if (ret) {
+		if (fan->temp_ok)
+			dev_warn(fan->dev, "can't read %s (%d): fans to full speed\n",
+				 fan->tz_name, ret);
+		fan->temp_ok = false;
+		return;
+	}
+	fan->temp = temp;
+	fan->temp_ok = true;
+}
+
+static void fan_work(struct work_struct *work)
+{
+	struct opiz13_fan *fan = container_of(to_delayed_work(work), struct opiz13_fan, work);
 	unsigned int i;
-	int ret;
 
-	/* State n: the first n fans on, the rest off. */
-	for (i = 0; i < fan->fans->ndescs; i++)
-		if (i < state)
-			__set_bit(i, values);
+	scoped_guard(mutex, &fan->lock) {
+		fan_read_temp(fan);
+		for (i = 0; i < fan->count; i++)
+			fan_update(&fan->ch[i]);
+	}
 
-	ret = gpiod_set_array_value_cansleep(fan->fans->ndescs, fan->fans->desc,
-					     fan->fans->info, values);
-	if (ret)
-		return ret;
+	schedule_delayed_work(&fan->work, UPDATE_INTERVAL);
+}
 
-	if (state != fan->state)
-		dev_dbg(fan->dev, "cooling state %lu -> %lu\n", fan->state, state);
-	fan->state = state;
+/* --- 4. hwmon ------------------------------------------------------------------ */
+
+static umode_t fan_is_visible(const void *data, enum hwmon_sensor_types type,
+			      u32 attr, int channel)
+{
+	const struct opiz13_fan *fan = data;
+
+	switch (type) {
+	case hwmon_temp:
+		return 0444;
+	case hwmon_pwm:
+		return channel < fan->count ? 0644 : 0;
+	default:
+		return 0;
+	}
+}
+
+static int fan_read(struct device *dev, enum hwmon_sensor_types type, u32 attr,
+		    int channel, long *val)
+{
+	struct opiz13_fan *fan = dev_get_drvdata(dev);
+
+	guard(mutex)(&fan->lock);
+
+	if (type == hwmon_temp && attr == hwmon_temp_input) {
+		if (!fan->temp_ok)
+			return -ENODATA;
+		*val = fan->temp;
+		return 0;
+	}
+	if (type == hwmon_pwm && attr == hwmon_pwm_input) {
+		*val = fan->ch[channel].duty;
+		return 0;
+	}
+	if (type == hwmon_pwm && attr == hwmon_pwm_enable) {
+		*val = fan->ch[channel].mode;
+		return 0;
+	}
+	return -EOPNOTSUPP;
+}
+
+static int fan_read_string(struct device *dev, enum hwmon_sensor_types type,
+			   u32 attr, int channel, const char **str)
+{
+	struct opiz13_fan *fan = dev_get_drvdata(dev);
+
+	*str = fan->tz_name;
 	return 0;
 }
 
-/* --- thermal cooling device ---------------------------------------------- */
-
-static int opiz13_fan_get_max_state(struct thermal_cooling_device *cdev,
-				    unsigned long *state)
+static int fan_write(struct device *dev, enum hwmon_sensor_types type, u32 attr,
+		     int channel, long val)
 {
-	struct opiz13_fan *fan = cdev->devdata;
+	struct opiz13_fan *fan = dev_get_drvdata(dev);
+	struct fan_channel *ch = &fan->ch[channel];
 
-	*state = fan->fans->ndescs;
-	return 0;
+	guard(mutex)(&fan->lock);
+
+	if (attr == hwmon_pwm_enable) {
+		if (val < MODE_FULL || val > MODE_CURVE)
+			return -EINVAL;
+		ch->mode = val;
+		if (ch->mode == MODE_MANUAL)
+			ch->manual = ch->duty;	/* switch over without a jump */
+		fan_update(ch);
+		return 0;
+	}
+	if (attr == hwmon_pwm_input) {
+		if (val < 0 || val > PWM_MAX)
+			return -EINVAL;
+		if (ch->mode != MODE_MANUAL)
+			return -EBUSY;	/* set pwmN_enable to 1 first */
+		ch->manual = val;
+		fan_update(ch);
+		return 0;
+	}
+	return -EOPNOTSUPP;
 }
 
-static int opiz13_fan_get_cur_state(struct thermal_cooling_device *cdev,
-				    unsigned long *state)
-{
-	struct opiz13_fan *fan = cdev->devdata;
+static const struct hwmon_ops fan_hwmon_ops = {
+	.is_visible = fan_is_visible,
+	.read = fan_read,
+	.read_string = fan_read_string,
+	.write = fan_write,
+};
 
-	mutex_lock(&fan->lock);
-	*state = fan->state;
-	mutex_unlock(&fan->lock);
-	return 0;
+static const struct hwmon_channel_info * const fan_hwmon_info[] = {
+	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL),
+	HWMON_CHANNEL_INFO(pwm, HWMON_PWM_INPUT | HWMON_PWM_ENABLE,
+			   HWMON_PWM_INPUT | HWMON_PWM_ENABLE),
+	NULL
+};
+
+static const struct hwmon_chip_info fan_chip_info = {
+	.ops = &fan_hwmon_ops,
+	.info = fan_hwmon_info,
+};
+
+/* Curve points: pwmN_auto_pointM_temp (millidegrees) and _pwm (0-255). */
+
+static ssize_t point_temp_show(struct device *dev, struct device_attribute *da, char *buf)
+{
+	struct sensor_device_attribute_2 *a = to_sensor_dev_attr_2(da);
+	struct opiz13_fan *fan = dev_get_drvdata(dev);
+
+	guard(mutex)(&fan->lock);
+	return sysfs_emit(buf, "%d\n", fan->ch[a->nr].curve[a->index].temp);
 }
 
-static int opiz13_fan_set_cur_state(struct thermal_cooling_device *cdev,
-				    unsigned long state)
+static ssize_t point_temp_store(struct device *dev, struct device_attribute *da,
+				const char *buf, size_t count)
 {
-	struct opiz13_fan *fan = cdev->devdata;
-	int ret;
+	struct sensor_device_attribute_2 *a = to_sensor_dev_attr_2(da);
+	struct opiz13_fan *fan = dev_get_drvdata(dev);
+	struct curve_point *c = fan->ch[a->nr].curve;
+	int i = a->index;
+	long val;
 
-	if (state > fan->fans->ndescs)
+	if (kstrtol(buf, 10, &val))
 		return -EINVAL;
 
-	mutex_lock(&fan->lock);
-	ret = opiz13_fan_apply(fan, state);
-	mutex_unlock(&fan->lock);
-	return ret;
+	guard(mutex)(&fan->lock);
+	/* Points stay in order: between the neighbours' temperatures. */
+	if ((i > 0 && val < c[i - 1].temp) || (i < CURVE_POINTS - 1 && val > c[i + 1].temp))
+		return -EINVAL;
+	c[i].temp = val;
+	fan_update(&fan->ch[a->nr]);
+	return count;
 }
 
-static const struct thermal_cooling_device_ops opiz13_fan_cooling_ops = {
-	.get_max_state = opiz13_fan_get_max_state,
-	.get_cur_state = opiz13_fan_get_cur_state,
-	.set_cur_state = opiz13_fan_set_cur_state,
+static ssize_t point_pwm_show(struct device *dev, struct device_attribute *da, char *buf)
+{
+	struct sensor_device_attribute_2 *a = to_sensor_dev_attr_2(da);
+	struct opiz13_fan *fan = dev_get_drvdata(dev);
+
+	guard(mutex)(&fan->lock);
+	return sysfs_emit(buf, "%u\n", fan->ch[a->nr].curve[a->index].pwm);
+}
+
+static ssize_t point_pwm_store(struct device *dev, struct device_attribute *da,
+			       const char *buf, size_t count)
+{
+	struct sensor_device_attribute_2 *a = to_sensor_dev_attr_2(da);
+	struct opiz13_fan *fan = dev_get_drvdata(dev);
+	u8 val;
+
+	if (kstrtou8(buf, 10, &val))
+		return -EINVAL;
+
+	guard(mutex)(&fan->lock);
+	fan->ch[a->nr].curve[a->index].pwm = val;
+	fan_update(&fan->ch[a->nr]);
+	return count;
+}
+
+#define CURVE_POINT_ATTRS(ch, pt)							\
+	static SENSOR_DEVICE_ATTR_2_RW(pwm##ch##_auto_point##pt##_temp, point_temp,	\
+				       (ch) - 1, (pt) - 1);				\
+	static SENSOR_DEVICE_ATTR_2_RW(pwm##ch##_auto_point##pt##_pwm, point_pwm,	\
+				       (ch) - 1, (pt) - 1)
+
+CURVE_POINT_ATTRS(1, 1); CURVE_POINT_ATTRS(1, 2); CURVE_POINT_ATTRS(1, 3);
+CURVE_POINT_ATTRS(1, 4); CURVE_POINT_ATTRS(1, 5);
+CURVE_POINT_ATTRS(2, 1); CURVE_POINT_ATTRS(2, 2); CURVE_POINT_ATTRS(2, 3);
+CURVE_POINT_ATTRS(2, 4); CURVE_POINT_ATTRS(2, 5);
+
+#define CURVE_POINT_REFS(ch, pt)						\
+	&sensor_dev_attr_pwm##ch##_auto_point##pt##_temp.dev_attr.attr,		\
+	&sensor_dev_attr_pwm##ch##_auto_point##pt##_pwm.dev_attr.attr
+
+static struct attribute *fan_curve_attrs[] = {
+	CURVE_POINT_REFS(1, 1), CURVE_POINT_REFS(1, 2), CURVE_POINT_REFS(1, 3),
+	CURVE_POINT_REFS(1, 4), CURVE_POINT_REFS(1, 5),
+	CURVE_POINT_REFS(2, 1), CURVE_POINT_REFS(2, 2), CURVE_POINT_REFS(2, 3),
+	CURVE_POINT_REFS(2, 4), CURVE_POINT_REFS(2, 5),
+	NULL
 };
 
-/* --- platform driver ------------------------------------------------------ */
+static umode_t fan_curve_visible(struct kobject *kobj, struct attribute *attr, int n)
+{
+	struct device *dev = kobj_to_dev(kobj);
+	struct opiz13_fan *fan = dev_get_drvdata(dev);
 
-/* devm action: fans off when the driver goes away, after the cooling device. */
-static void opiz13_fan_off(void *data)
+	/* Two attributes per point, CURVE_POINTS points per fan. */
+	return n / (2 * CURVE_POINTS) < fan->count ? attr->mode : 0;
+}
+
+static const struct attribute_group fan_curve_group = {
+	.attrs = fan_curve_attrs,
+	.is_visible = fan_curve_visible,
+};
+__ATTRIBUTE_GROUPS(fan_curve);
+
+/* --- 5. Device tree and platform driver ------------------------------------- */
+
+/*
+ * opiz13,curve = <temp pwm>, ... in millidegrees and 0-255, 2 to 5 points in
+ * rising temperature order. Fewer than 5: the last point repeats.
+ */
+static int fan_parse_curve(struct device *dev, struct fwnode_handle *node,
+			   struct fan_channel *ch)
+{
+	u32 raw[CURVE_POINTS * 2];
+	int n, i;
+
+	n = fwnode_property_count_u32(node, "opiz13,curve");
+	if (n < 4 || n > CURVE_POINTS * 2 || n % 2)
+		return dev_err_probe(dev, -EINVAL, "opiz13,curve needs 2 to %d <temp pwm> pairs\n",
+				     CURVE_POINTS);
+	fwnode_property_read_u32_array(node, "opiz13,curve", raw, n);
+
+	for (i = 0; i < CURVE_POINTS; i++) {
+		int j = min(i, n / 2 - 1);
+
+		ch->curve[i].temp = raw[2 * j];
+		ch->curve[i].pwm = min_t(u32, raw[2 * j + 1], PWM_MAX);
+		if (i > 0 && ch->curve[i].temp < ch->curve[i - 1].temp)
+			return dev_err_probe(dev, -EINVAL, "curve temperatures must rise\n");
+	}
+	return 0;
+}
+
+static void fan_stop(void *data)
 {
 	struct opiz13_fan *fan = data;
+	unsigned int i;
 
-	mutex_lock(&fan->lock);
-	opiz13_fan_apply(fan, 0);
-	mutex_unlock(&fan->lock);
+	cancel_delayed_work_sync(&fan->work);
+	guard(mutex)(&fan->lock);
+	for (i = 0; i < fan->count; i++)
+		fan_set_duty(&fan->ch[i], 0);
 }
 
 static int opiz13_fan_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	struct thermal_cooling_device *cdev;
+	struct fwnode_handle *child;
+	struct device *hwmon;
 	struct opiz13_fan *fan;
+	u32 period_us = DEFAULT_PERIOD_US;
+	u32 hyst = DEFAULT_HYST_MC;
 	int ret;
 
 	fan = devm_kzalloc(dev, sizeof(*fan), GFP_KERNEL);
 	if (!fan)
 		return -ENOMEM;
 	fan->dev = dev;
+	platform_set_drvdata(pdev, fan);
 
 	ret = devm_mutex_init(dev, &fan->lock);
 	if (ret)
 		return ret;
+	INIT_DELAYED_WORK(&fan->work, fan_work);
 
-	/* Requested low: every fan starts off. */
-	fan->fans = devm_gpiod_get_array(dev, "fan", GPIOD_OUT_LOW);
-	if (IS_ERR(fan->fans))
-		return dev_err_probe(dev, PTR_ERR(fan->fans), "no fan-gpios\n");
-	if (fan->fans->ndescs > 32)
-		return dev_err_probe(dev, -EINVAL, "too many fans\n");
+	fan->tz_name = "cpu-thermal";
+	device_property_read_string(dev, "opiz13,thermal-zone", &fan->tz_name);
+	device_property_read_u32(dev, "opiz13,pwm-period-us", &period_us);
+	device_property_read_u32(dev, "opiz13,hysteresis-millicelsius", &hyst);
+	if (period_us < 2000 || period_us > 200000)
+		return dev_err_probe(dev, -EINVAL, "pwm period %u us out of 2000..200000\n", period_us);
+	fan->period_ns = (u64)period_us * NSEC_PER_USEC;
+	fan->hyst = hyst;
 
-	/* Registered before the cooling device, so it runs after it is gone. */
-	ret = devm_add_action_or_reset(dev, opiz13_fan_off, fan);
+	device_for_each_child_node(dev, child) {
+		struct fan_channel *ch;
+
+		if (fan->count == FAN_MAX) {
+			fwnode_handle_put(child);
+			return dev_err_probe(dev, -EINVAL, "more than %d fans\n", FAN_MAX);
+		}
+		ch = &fan->ch[fan->count];
+		ch->parent = fan;
+		ch->mode = MODE_CURVE;
+		ch->t_eval = INT_MIN / 2;
+
+		/* Requested low: every fan starts off. */
+		ch->gpio = devm_fwnode_gpiod_get(dev, child, NULL, GPIOD_OUT_LOW, "opiz13-fan");
+		if (IS_ERR(ch->gpio)) {
+			fwnode_handle_put(child);
+			return dev_err_probe(dev, PTR_ERR(ch->gpio), "fan %u: no gpios\n", fan->count);
+		}
+		/* The timer flips it from interrupt context. */
+		if (gpiod_cansleep(ch->gpio)) {
+			fwnode_handle_put(child);
+			return dev_err_probe(dev, -EINVAL, "fan %u: GPIO can sleep\n", fan->count);
+		}
+
+		ret = fan_parse_curve(dev, child, ch);
+		if (ret) {
+			fwnode_handle_put(child);
+			return ret;
+		}
+
+		spin_lock_init(&ch->pwm_lock);
+		hrtimer_setup(&ch->timer, fan_pwm_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+		fan->count++;
+	}
+	if (!fan->count)
+		return dev_err_probe(dev, -EINVAL, "no fan child nodes\n");
+
+	/* Stops the loop and the fans; runs after the hwmon device is gone. */
+	ret = devm_add_action_or_reset(dev, fan_stop, fan);
 	if (ret)
 		return ret;
 
-	cdev = devm_thermal_of_cooling_device_register(dev, dev->of_node, "opiz13-fan",
-						       fan, &opiz13_fan_cooling_ops);
-	if (IS_ERR(cdev))
-		return dev_err_probe(dev, PTR_ERR(cdev), "cooling device register failed\n");
+	hwmon = devm_hwmon_device_register_with_info(dev, "opiz13_fan", fan, &fan_chip_info,
+						     fan_curve_groups);
+	if (IS_ERR(hwmon))
+		return dev_err_probe(dev, PTR_ERR(hwmon), "hwmon register failed\n");
 
-	platform_set_drvdata(pdev, fan);
-	dev_info(dev, "%u fans, cooling states 0..%u\n", fan->fans->ndescs, fan->fans->ndescs);
+	schedule_delayed_work(&fan->work, 0);
+	dev_info(dev, "%u fans, %u Hz software PWM, curves on %s\n", fan->count,
+		 (unsigned int)(USEC_PER_SEC / period_us), fan->tz_name);
 	return 0;
 }
 
-/* Fans off for reboot and power-off too, not only on unload. */
+/* Fans off for reboot and power-off too. */
 static void opiz13_fan_shutdown(struct platform_device *pdev)
 {
-	struct opiz13_fan *fan = platform_get_drvdata(pdev);
-
-	if (fan)
-		opiz13_fan_off(fan);
+	fan_stop(platform_get_drvdata(pdev));
 }
 
 static const struct of_device_id opiz13_fan_of_match[] = {
@@ -178,6 +604,6 @@ static struct platform_driver opiz13_fan_driver = {
 };
 module_platform_driver(opiz13_fan_driver);
 
-MODULE_DESCRIPTION("OPiZ13 face board fans as a thermal cooling device");
+MODULE_DESCRIPTION("OPiZ13 face board fans: software PWM and temperature curves");
 MODULE_AUTHOR("alexgubanow");
 MODULE_LICENSE("GPL");
