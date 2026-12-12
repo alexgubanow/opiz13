@@ -395,8 +395,8 @@ void draw(const Ui& ui) {
                " manual: up/down speed 1%  pgup/pgdn 10%   m mode   tab fan   s save   q quit" + RESET;
     else
         out += std::string(DIM) +
-               " left/right point  up/down speed 1%  pgup/pgdn 10%  [ ] temp 1C  { } 5C"
-               "   m mode   tab fan   s save   q quit" + RESET;
+               " left/right point  up/down speed 1%  pgup/pgdn 10%  [ ] { } point 1/5C"
+               "  , . < > curve 1/5C  m mode  tab fan  s save  q quit" + RESET;
     out += "\x1b[K\x1b[J";
 
     std::fwrite(out.data(), 1, out.size(), stdout);
@@ -426,6 +426,26 @@ void edit_temp(Ui& ui, int dmc) {
     const int hi = i < POINTS - 1 ? f.pts[i + 1].temp : 125000;
     const int v = std::clamp(f.pts[i].temp + dmc, lo, hi);
     if (!write_long(ui.hw / point_file(ui.fan, i, "_temp"), v)) ui.msg = "write refused";
+}
+
+// Moves the whole curve, shape kept. The driver keeps every point between its
+// neighbours, so write from the leading end: the last point first when moving up,
+// the first point first when moving down.
+void shift_curve(Ui& ui, int dmc) {
+    Fan& f = ui.fans[ui.fan];
+    if (f.mode == 1) return;
+    dmc = std::clamp(dmc, -f.pts[0].temp, 125000 - f.pts[POINTS - 1].temp);
+    if (dmc == 0) {
+        ui.msg = "curve at the limit";
+        return;
+    }
+    for (int k = 0; k < POINTS; ++k) {
+        const int i = dmc > 0 ? POINTS - 1 - k : k;
+        if (!write_long(ui.hw / point_file(ui.fan, i, "_temp"), f.pts[i].temp + dmc)) {
+            ui.msg = "write refused";
+            return;
+        }
+    }
 }
 
 void cycle_mode(Ui& ui) {
@@ -507,6 +527,10 @@ int main(int argc, char** argv) {
             case ']': edit_temp(ui, +1000); break;
             case '{': edit_temp(ui, -5000); break;
             case '}': edit_temp(ui, +5000); break;
+            case ',': shift_curve(ui, -1000); break;
+            case '.': shift_curve(ui, +1000); break;
+            case '<': shift_curve(ui, -5000); break;
+            case '>': shift_curve(ui, +5000); break;
             case 'm': case 'M': cycle_mode(ui); break;
             case 's': case 'S': load(ui.hw, ui.fans); save(ui.fans, ui.msg); break;
             }
