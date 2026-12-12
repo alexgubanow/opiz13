@@ -58,7 +58,7 @@ constexpr auto CCS811_SETTLE = 20min;        // CCS811 datasheet: run-in after p
 struct Options {
     std::string font;
     int page = -1;        // -1: rotate
-    int interval = 5;     // seconds per page
+    int interval = 8;     // seconds per page
     bool sensors = true;
     bool console = false;               // quit on a key or the button
     std::vector<std::string> exec;      // program to become after the dashboard

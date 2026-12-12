@@ -1,7 +1,7 @@
 # opiz13d
 
 The OPiZ13 status daemon. This first version is the OLED dashboard: three pages
-that rotate every 5 seconds.
+that rotate every 8 seconds.
 
 <img src="preview.png" width="264" alt="ENV, SYS and NET pages">
 
