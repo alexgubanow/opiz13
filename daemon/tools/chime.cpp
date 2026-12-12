@@ -24,6 +24,9 @@
 // buzzers are loudest around 2-4 kHz, octaves 6 and 7.
 //
 // Only one sound plays at a time: others wait their turn (a lock file in /run).
+//
+// Alternatives to audition live in a library (daemon/sounds): list, demo NAME,
+// use NAME OPTION.
 
 #include <fcntl.h>
 #include <linux/input.h>
@@ -122,6 +125,63 @@ std::optional<std::string> compiled_in(const std::string& name) {
     for (const auto& b : BUILTINS)
         if (name == b.name) return std::string(b.tune);
     return std::nullopt;
+}
+
+// --- the sound library: alternatives to audition and pick ------------------------
+//
+// <sound>-<option>.tune files (daemon/sounds, installed to share/opiz13/sounds),
+// each starting with a "# description" line. `use` copies one to
+// /etc/opiz13/sounds/<sound>.tune, which builtin() then plays.
+
+std::string read_file(const fs::path& p) {
+    std::ifstream f(p);
+    std::stringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+
+std::optional<fs::path> library_dir() {
+    for (const char* d : {OPIZ13_SOUND_LIB, OPIZ13_SOUND_SRC})   // installed, else the checkout
+        if (fs::is_directory(d)) return fs::path(d);
+    return std::nullopt;
+}
+
+struct Option {
+    std::string name;   // "sunrise"
+    std::string desc;   // from the first "# " line
+    fs::path file;
+};
+
+std::vector<Option> library(const std::string& sound) {
+    std::vector<Option> out;
+    const auto dir = library_dir();
+    if (!dir) return out;
+    const std::string prefix = sound + "-";
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(*dir, ec)) {
+        const auto file = e.path().filename().string();
+        if (e.path().extension() != ".tune" || file.rfind(prefix, 0) != 0) continue;
+        std::string first;
+        std::getline(std::ifstream(e.path()), first);
+        out.push_back({e.path().stem().string().substr(prefix.size()),
+                       first.rfind("# ", 0) == 0 ? first.substr(2) : "", e.path()});
+    }
+    std::sort(out.begin(), out.end(), [](const Option& a, const Option& b) { return a.name < b.name; });
+    return out;
+}
+
+fs::path override_file(const std::string& sound) {
+    return fs::path(SOUND_DIR) / (sound + ".tune");
+}
+
+// Which option the sound plays now: "builtin", a library option, or "custom".
+std::string active(const std::string& sound) {
+    const auto f = override_file(sound);
+    if (!fs::exists(f)) return "builtin";
+    const auto text = read_file(f);
+    for (const auto& o : library(sound))
+        if (read_file(o.file) == text) return o.name;
+    return "custom";
 }
 
 // --- tunes -----------------------------------------------------------------------
@@ -455,7 +515,10 @@ int sweep(int which, int from, int to, int step) {
 
 void usage() {
     std::cout << "usage: opiz13-chime boot|shutdown|logon|logoff|alarm|err\n"
-                 "       opiz13-chime play FILE\n"
+                 "       opiz13-chime list                    sounds, their options, which plays\n"
+                 "       opiz13-chime demo [NAME...]          hear every option, named\n"
+                 "       opiz13-chime use NAME OPTION|builtin pick one\n"
+                 "       opiz13-chime play FILE|NAME-OPTION\n"
                  "       opiz13-chime tone HZ [MS] [1|2]\n"
                  "       opiz13-chime sweep [1|2] [FROM TO STEP]\n"
                  "       opiz13-chime print NAME|FILE\n"
@@ -463,8 +526,8 @@ void usage() {
                  "       opiz13-chime --pam\n"
                  "       opiz13-chime --watch [--alarm-at C] [--clear-at C]\n"
                  "Sounds on the face board buzzers (opiz13-tone). A file\n"
-                 "/etc/opiz13/sounds/NAME.tune replaces the built-in sound NAME; show prints\n"
-                 "the built-in one to start from. Tune format: see the source.\n";
+                 "/etc/opiz13/sounds/NAME.tune replaces the built-in sound NAME (use writes it;\n"
+                 "show prints the built-in one to start from). Tune format: see the source.\n";
 }
 
 }   // namespace
@@ -496,13 +559,77 @@ int main(int argc, char** argv) {
             return watch_mode(alarm_at, clear_at);
         }
         if (cmd == "play") {
-            if (args.size() != 2) throw std::invalid_argument("play needs a FILE");
-            std::ifstream f(args[1]);
-            if (!f) throw std::runtime_error("can't read " + args[1]);
-            std::stringstream text;
-            text << f.rdbuf();
-            play_text(text.str());
+            if (args.size() != 2) throw std::invalid_argument("play needs a FILE or a library name");
+            if (std::ifstream f(args[1]); f) {
+                std::stringstream text;
+                text << f.rdbuf();
+                play_text(text.str());
+                return 0;
+            }
+            // A library option by name: play boot-sunrise
+            if (const auto dir = library_dir(); dir && fs::exists(*dir / (args[1] + ".tune"))) {
+                play_text(read_file(*dir / (args[1] + ".tune")));
+                return 0;
+            }
+            throw std::runtime_error("no file or library sound " + args[1]);
+        }
+        if (cmd == "list") {
+            for (const auto& b : BUILTINS) {
+                const auto now = active(b.name);
+                std::printf("%-9s %s", b.name, now == "builtin" ? "[builtin]" : "builtin");
+                for (const auto& o : library(b.name))
+                    std::printf("  %s", now == o.name ? ("[" + o.name + "]").c_str() : o.name.c_str());
+                if (now == "custom") std::printf("  [custom]");
+                std::printf("\n");
+            }
+            std::printf("[ ] = playing now. Hear them: opiz13-chime demo [NAME]; pick: opiz13-chime use NAME OPTION\n");
             return 0;
+        }
+        if (cmd == "demo") {
+            // Every option of one sound (or of all), each named before it plays.
+            std::vector<std::string> names;
+            if (args.size() > 1) names.assign(args.begin() + 1, args.end());
+            else
+                for (const auto& b : BUILTINS) names.push_back(b.name);
+            for (const auto& name : names) {
+                const auto builtin_tune = compiled_in(name);
+                if (!builtin_tune) throw std::invalid_argument("no sound " + name);
+                std::vector<std::pair<Option, std::string>> all{{{"builtin", "the compiled-in default", {}}, *builtin_tune}};
+                for (const auto& o : library(name)) all.push_back({o, read_file(o.file)});
+                for (const auto& [o, text] : all) {
+                    if (g_stop) return 0;
+                    std::printf("%-9s %-12s %s\n", name.c_str(), o.name.c_str(), o.desc.c_str());
+                    std::fflush(stdout);
+                    play_text(text);
+                    timespec start{};
+                    ::clock_gettime(CLOCK_MONOTONIC, &start);
+                    if (!sleep_until(start, 1'200'000'000)) return 0;   // a pause between options
+                }
+            }
+            return 0;
+        }
+        if (cmd == "use") {
+            if (args.size() != 3) throw std::invalid_argument("use NAME OPTION (or builtin)");
+            const std::string& name = args[1];
+            if (!compiled_in(name)) throw std::invalid_argument("no sound " + name);
+            const auto f = override_file(name);
+            if (args[2] == "builtin") {
+                fs::remove(f);
+                std::printf("%s: builtin\n", name.c_str());
+                return 0;
+            }
+            for (const auto& o : library(name)) {
+                if (o.name != args[2]) continue;
+                const auto text = read_file(o.file);
+                parse_tune(text);   // only a tune that plays
+                fs::create_directories(f.parent_path());
+                std::ofstream out(f);
+                out << text;
+                if (!out) throw std::runtime_error("can't write " + f.string() + " (sudo?)");
+                std::printf("%s: %s\n", name.c_str(), o.name.c_str());
+                return 0;
+            }
+            throw std::invalid_argument("no option " + args[2] + " for " + name + " (opiz13-chime list)");
         }
         if (cmd == "show") {
             if (args.size() != 2) throw std::invalid_argument("show needs a NAME");
@@ -530,14 +657,17 @@ int main(int argc, char** argv) {
         if (cmd == "print") {
             if (args.size() != 2) throw std::invalid_argument("print needs a NAME or FILE");
             std::string text;
+            const auto dir = library_dir();
             if (const auto b = builtin(args[1])) {
                 text = *b;
-            } else {
-                std::ifstream f(args[1]);
-                if (!f) throw std::runtime_error("no built-in sound or file " + args[1]);
+            } else if (std::ifstream f(args[1]); f) {
                 std::stringstream s;
                 s << f.rdbuf();
                 text = s.str();
+            } else if (dir && fs::exists(*dir / (args[1] + ".tune"))) {
+                text = read_file(*dir / (args[1] + ".tune"));
+            } else {
+                throw std::runtime_error("no sound, file or library sound " + args[1]);
             }
             for (const auto& e : schedule(parse_tune(text)))
                 std::printf("%7.1f ms  buzzer %d  %s\n", e.at_ns / 1e6, e.voice + 1,

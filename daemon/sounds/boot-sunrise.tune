@@ -1,0 +1,4 @@
+# rising arpeggio, the second buzzer joins on the top notes
+tempo 120
+v1: c6/16 e6/16 g6/16 c7/16 e7/8 g7/4
+v2: r/4 g6/8 c7/4

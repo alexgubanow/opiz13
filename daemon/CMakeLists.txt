@@ -36,5 +36,9 @@ install(FILES opiz13-fancurve.service DESTINATION lib/systemd/system)
 # temperature alarm.
 add_executable(opiz13-chime tools/chime.cpp)
 target_compile_options(opiz13-chime PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_definitions(opiz13-chime PRIVATE
+  OPIZ13_SOUND_LIB="${CMAKE_INSTALL_FULL_DATADIR}/opiz13/sounds"
+  OPIZ13_SOUND_SRC="${CMAKE_CURRENT_SOURCE_DIR}/sounds")
+install(DIRECTORY sounds/ DESTINATION share/opiz13/sounds FILES_MATCHING PATTERN "*.tune")
 install(TARGETS opiz13-chime)
 install(FILES opiz13-chime.service opiz13-chime-watch.service DESTINATION lib/systemd/system)

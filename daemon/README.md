@@ -165,17 +165,24 @@ for the sound. To undo, put `@include common-auth` back and delete the other lin
 
 ## Working on the sounds
 
-Each built-in sound can be replaced by a file, no rebuild needed:
+Every sound has alternatives in `sounds/` (installed to `/usr/local/share/opiz13/sounds`):
+27 of them, each with a one-line description. Hear them on the box and pick:
 
 ```sh
-sudo mkdir -p /etc/opiz13/sounds
-opiz13-chime show boot | sudo tee /etc/opiz13/sounds/boot.tune   # start from the built-in
-sudo nano /etc/opiz13/sounds/boot.tune
-sudo opiz13-chime boot                                            # hear it
+opiz13-chime list                  # each sound, its options, [the one playing now]
+sudo opiz13-chime demo boot        # every boot option, named as it plays; no NAME = all sounds
+sudo opiz13-chime play boot-ipl    # just one
+sudo opiz13-chime use boot ipl     # boot plays ipl from now on
+sudo opiz13-chime use boot builtin # back to the compiled-in one
 ```
 
-Delete the file to get the built-in one back. To find the notes each buzzer plays
-loudest, step it through frequencies and note where it gets loud:
+`use` writes `/etc/opiz13/sounds/<sound>.tune`; edit that file to tweak a sound
+further, no rebuild needed (`opiz13-chime show NAME` prints the compiled-in one to start
+from). To add an idea to the library, drop a `<sound>-<option>.tune` file into `sounds/`
+with a `# description` first line, then `make && sudo make install`.
+
+To find the notes each buzzer plays loudest, step it through frequencies and note
+where it gets loud:
 
 ```sh
 sudo opiz13-chime sweep 1              # 500-5000 Hz in 100 Hz steps; also: sweep 2
