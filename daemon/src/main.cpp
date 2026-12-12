@@ -51,7 +51,8 @@ extern "C" void on_signal(int) { g_stop = 1; }
 bool g_quit = false;                // --console: key or button, go on to --exec
 
 constexpr size_t HISTORY = OLED_W;          // one trend sample per pixel column
-constexpr auto SAMPLE_EVERY = 1s;            // graphs move every second; 128 samples = 2 min
+constexpr auto FRAME = 200ms;                 // redraw and graph point every 200 ms
+constexpr auto SAMPLE_EVERY = FRAME;         // 128 samples = the last 25.6 s
 constexpr auto CCS811_SETTLE = 20min;        // CCS811 datasheet: run-in after power-up
 
 struct Options {
@@ -179,7 +180,8 @@ int run_dashboard(const Options& o) {
         auto next_sample = start;
         Canvas c;
 
-        for (long tick = 0; !g_stop && !g_quit; ++tick) {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!g_stop && !g_quit) {
             const auto now = std::chrono::steady_clock::now();
 
             // Sensors: (re)try every 10 s until they come up, so a bus or
@@ -209,12 +211,14 @@ int run_dashboard(const Options& o) {
                 next_sample += SAMPLE_EVERY;
             }
 
-            const int page = o.page >= 0 ? o.page : static_cast<int>(tick / o.interval % PAGES);
+            // Pages rotate by time (--interval s each), whatever the frame rate.
+            const auto shown = std::chrono::duration_cast<std::chrono::seconds>(now - t0).count();
+            const int page = o.page >= 0 ? o.page : static_cast<int>(shown / o.interval % PAGES);
             draw_page(c, font, page, d);
             display.show(c);
 
-            // Wait for the next second; a signal, key or button press ends it early.
-            wait_until(now + 1s, keys, button.get());
+            // Wait for the next frame; a signal, key or button press ends it early.
+            wait_until(now + FRAME, keys, button.get());
         }
         // Destructors run in reverse: button released, sensors off, then the
         // display (the console comes back, and the rail goes off if nothing
