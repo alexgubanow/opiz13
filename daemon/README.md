@@ -116,7 +116,7 @@ Sounds on the two buzzers, through `kernel/drivers/opiz13-tone` (each buzzer is 
 standard Linux beeper there, so the console bell beeps too). Two buzzers, two voices.
 
 ```sh
-sudo opiz13-chime boot              # also shutdown, logon, logoff, alarm
+sudo opiz13-chime boot              # also shutdown, logon, logoff, alarm, err
 sudo opiz13-chime tone 2700 500 1   # 2.7 kHz for 0.5 s on buzzer 1
 sudo opiz13-chime play my.tune
 opiz13-chime print boot             # what a tune plays, as text (no buzzers needed)
@@ -135,10 +135,49 @@ sudo systemctl enable opiz13-chime
 
 # CPU temperature alarm: 85 C, repeated every 30 s while hot, quiet under 80 C
 sudo systemctl enable --now opiz13-chime-watch
-
-# logon and logoff on the console only (login's PAM stack; SSH uses its own, so stays quiet)
-echo 'session optional pam_exec.so quiet /usr/local/bin/opiz13-chime --pam' | sudo tee -a /etc/pam.d/login
 ```
 
+Logon, logoff and a wrong password, on the console only. These go in the console
+login's own PAM file, so SSH and sudo (their own PAM files) stay quiet. Keep an SSH
+session open while you edit it: a typo here can stop console logins, never SSH ones.
+
+```sh
+sudo nano /etc/pam.d/login
+```
+
+Replace the line `@include common-auth` with the first two lines, and add the third at
+the end of the file:
+
+```
+auth [success=1 default=bad] substack common-auth
+auth optional pam_exec.so quiet /usr/local/bin/opiz13-chime --pam
+session optional pam_exec.so quiet /usr/local/bin/opiz13-chime --pam
+```
+
+The password check runs as before. When it fails, `default=bad` keeps the failure (with
+its original error) and PAM goes on to the next line, which plays `err`; when it passes,
+`success=1` skips that line. A line after a failure can't make it a success, so this
+can't let a wrong password in. Then test: log out on the console, type a wrong
+password (err), then the right one (logon), then log out (logoff).
+
 `--pam` answers pam_exec at once and plays in the background, so a login never waits
-for the sound. To stop the logon sounds, delete that line from `/etc/pam.d/login`.
+for the sound. To undo, put `@include common-auth` back and delete the other lines.
+
+## Working on the sounds
+
+Each built-in sound can be replaced by a file, no rebuild needed:
+
+```sh
+sudo mkdir -p /etc/opiz13/sounds
+opiz13-chime show boot | sudo tee /etc/opiz13/sounds/boot.tune   # start from the built-in
+sudo nano /etc/opiz13/sounds/boot.tune
+sudo opiz13-chime boot                                            # hear it
+```
+
+Delete the file to get the built-in one back. To find the notes each buzzer plays
+loudest, step it through frequencies and note where it gets loud:
+
+```sh
+sudo opiz13-chime sweep 1              # 500-5000 Hz in 100 Hz steps; also: sweep 2
+sudo opiz13-chime sweep 1 2000 4000 50 # a closer look
+```

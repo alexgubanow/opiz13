@@ -91,9 +91,34 @@ constexpr Builtin BUILTINS[] = {
      "tempo 120\n"
      "v1: a7/16 e7/16 a7/16 e7/16 a7/16 e7/16\n"
      "v2: a6/16 e6/16 a6/16 e6/16 a6/16 e6/16\n"},
+    // Failed console password: two low buzzes, the buzzers a semitone apart so
+    // they clash on purpose.
+    {"err",
+     "tempo 120\n"
+     "v1: c6/8 c6/8\n"
+     "v2: c#6/8 c#6/8\n"},
 };
 
+constexpr const char* SOUND_DIR = "/etc/opiz13/sounds";
+
+// A sound by name: /etc/opiz13/sounds/NAME.tune if it is there (edit sounds
+// without rebuilding), else the built-in one.
 std::optional<std::string> builtin(const std::string& name) {
+    if (name.find('/') == std::string::npos) {
+        std::ifstream f(std::string(SOUND_DIR) + "/" + name + ".tune");
+        if (f) {
+            std::stringstream s;
+            s << f.rdbuf();
+            return s.str();
+        }
+    }
+    for (const auto& b : BUILTINS)
+        if (name == b.name) return std::string(b.tune);
+    return std::nullopt;
+}
+
+// The compiled-in version, ignoring any override.
+std::optional<std::string> compiled_in(const std::string& name) {
     for (const auto& b : BUILTINS)
         if (name == b.name) return std::string(b.tune);
     return std::nullopt;
@@ -318,12 +343,21 @@ void play_text(const std::string& text) {
 
 // --- pam_exec ------------------------------------------------------------------------
 
-// pam_exec runs us at session open and close, and waits for us: answer at once
-// and play from a child in the background, so login is never held up.
+// pam_exec runs us and waits for us: answer at once and play from a child in
+// the background, so login is never held up. In /etc/pam.d/login:
+//
+//   auth [success=1 default=bad] substack common-auth
+//   auth optional pam_exec.so quiet /usr/local/bin/opiz13-chime --pam
+//   session optional pam_exec.so quiet /usr/local/bin/opiz13-chime --pam
+//
+// The auth line is only reached after a wrong password (success jumps over
+// it), and the failure is already recorded, so nothing here can turn it into
+// a success. PAM_TYPE says which: auth = err, open/close_session = logon/logoff.
 int pam_mode() {
     const char* type = std::getenv("PAM_TYPE");
     const char* sound = nullptr;
-    if (type && std::strcmp(type, "open_session") == 0) sound = "logon";
+    if (type && std::strcmp(type, "auth") == 0) sound = "err";
+    else if (type && std::strcmp(type, "open_session") == 0) sound = "logon";
     else if (type && std::strcmp(type, "close_session") == 0) sound = "logoff";
     if (!sound) return 0;
 
@@ -357,6 +391,14 @@ std::optional<fs::path> find_zone(const std::string& type) {
     return std::nullopt;
 }
 
+void play_named(const char* name) {
+    try {
+        play_text(*builtin(name));
+    } catch (const std::exception& e) {
+        std::cerr << "opiz13-chime: " << e.what() << "\n";
+    }
+}
+
 // Sounds the alarm when the CPU reaches `alarm_at`, again every 30 s while it
 // stays hot, and stops once it is back under `clear_at`.
 int watch_mode(double alarm_at, double clear_at) {
@@ -383,11 +425,7 @@ int watch_mode(double alarm_at, double clear_at) {
                 std::cerr << "opiz13-chime: CPU back to " << c << " C\n";
             }
             if (hot && steady_clock::now() >= next_alarm) {
-                try {
-                    play_text(*builtin("alarm"));
-                } catch (const std::exception& e) {
-                    std::cerr << "opiz13-chime: " << e.what() << "\n";
-                }
+                play_named("alarm");
                 next_alarm = steady_clock::now() + 30s;
             }
         }
@@ -396,14 +434,37 @@ int watch_mode(double alarm_at, double clear_at) {
     return 0;
 }
 
+// Steps a buzzer through frequencies, printing each, to find where it is
+// loudest: a passive buzzer has a resonance, and notes near it sound fullest.
+int sweep(int which, int from, int to, int step) {
+    PlayLock lock;
+    Buzzers bz;
+    if (!bz.has(which - 1)) throw std::runtime_error("no buzzer " + std::to_string(which));
+    timespec start{};
+    ::clock_gettime(CLOCK_MONOTONIC, &start);
+    int64_t at = 0;
+    for (int hz = from; hz <= to && !g_stop; hz += step) {
+        std::printf("%5d Hz\n", hz);
+        std::fflush(stdout);
+        bz.set(which - 1, hz);
+        at += 350'000'000;
+        if (!sleep_until(start, at)) break;
+    }
+    return 0;   // Buzzers' destructor stops the tone
+}
+
 void usage() {
-    std::cout << "usage: opiz13-chime boot|shutdown|logon|logoff|alarm\n"
+    std::cout << "usage: opiz13-chime boot|shutdown|logon|logoff|alarm|err\n"
                  "       opiz13-chime play FILE\n"
                  "       opiz13-chime tone HZ [MS] [1|2]\n"
+                 "       opiz13-chime sweep [1|2] [FROM TO STEP]\n"
                  "       opiz13-chime print NAME|FILE\n"
+                 "       opiz13-chime show NAME\n"
                  "       opiz13-chime --pam\n"
                  "       opiz13-chime --watch [--alarm-at C] [--clear-at C]\n"
-                 "Sounds on the face board buzzers (opiz13-tone). Tune format: see the source.\n";
+                 "Sounds on the face board buzzers (opiz13-tone). A file\n"
+                 "/etc/opiz13/sounds/NAME.tune replaces the built-in sound NAME; show prints\n"
+                 "the built-in one to start from. Tune format: see the source.\n";
 }
 
 }   // namespace
@@ -442,6 +503,29 @@ int main(int argc, char** argv) {
             text << f.rdbuf();
             play_text(text.str());
             return 0;
+        }
+        if (cmd == "show") {
+            if (args.size() != 2) throw std::invalid_argument("show needs a NAME");
+            const auto t = compiled_in(args[1]);
+            if (!t) throw std::invalid_argument("no built-in sound " + args[1]);
+            std::cout << "# built-in " << args[1] << "; save as " << SOUND_DIR << "/" << args[1]
+                      << ".tune to change it\n"
+                      << *t;
+            return 0;
+        }
+        if (cmd == "sweep") {
+            const int which = args.size() > 1 ? std::stoi(args[1]) : 1;
+            if (which != 1 && which != 2) throw std::invalid_argument("buzzer is 1 or 2");
+            int from = 500, to = 5000, step = 100;
+            if (args.size() > 2) {
+                if (args.size() != 5) throw std::invalid_argument("sweep [1|2] [FROM TO STEP]");
+                from = std::stoi(args[2]);
+                to = std::stoi(args[3]);
+                step = std::stoi(args[4]);
+            }
+            if (from < 20 || to > 10000 || from > to || step <= 0)
+                throw std::invalid_argument("sweep runs 20-10000 Hz upwards, STEP > 0");
+            return sweep(which, from, to, step);
         }
         if (cmd == "print") {
             if (args.size() != 2) throw std::invalid_argument("print needs a NAME or FILE");
