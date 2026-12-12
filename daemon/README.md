@@ -53,3 +53,37 @@ sudo systemctl enable --now opiz13d
 
 opiz13d and `opiz13-bench` share the 595, I2C3 and the GPIO lines: stop the
 service before running bench tests.
+
+# opiz13-fancurve
+
+A terminal editor for the fan curves of `kernel/drivers/opiz13-fan`. No libraries.
+
+```sh
+sudo opiz13-fancurve
+```
+
+It draws both fans' curves over temperature (the selected one bold, its points
+numbered), the current CPU temperature as a vertical line, and ◆ where the selected
+fan runs right now. Changes go straight to the driver, so you hear them at once.
+
+| Key | Does |
+| --- | --- |
+| ← → | select a point |
+| ↑ ↓ / PgUp PgDn | point speed ±1 % / ±10 % (in manual mode: the fan's speed) |
+| `[` `]` / `{` `}` | point temperature ±1 °C / ±5 °C (stays between its neighbours) |
+| Tab, `1`, `2` | select fan |
+| `m` | mode: curve → manual → full speed → curve |
+| `s` | save to `/etc/opiz13/fan-curves.conf` |
+| `q` | quit (the curves stay in the driver) |
+
+Curves in the driver reset at reboot. `opiz13-fancurve.service` loads the saved file at
+boot (`opiz13-fancurve --apply`):
+
+```sh
+sudo cmake --install build
+sudo systemctl daemon-reload
+sudo systemctl enable opiz13-fancurve
+```
+
+`OPIZ13_FAN_HWMON=<folder>` points it at a fake hwmon folder, and `--snapshot` draws one
+frame to stdout: handy for working on the tool off the board.

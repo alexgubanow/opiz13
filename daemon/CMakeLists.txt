@@ -25,3 +25,9 @@ install(FILES opiz13d.service DESTINATION lib/systemd/system)
 # Off-board preview of the pages (sample data -> PBM images). Not installed.
 add_executable(opiz13d-preview tools/preview.cpp src/pages.cpp src/display.cpp)
 target_compile_options(opiz13d-preview PRIVATE -Wall -Wextra -Wpedantic)
+
+# Terminal editor for the opiz13-fan curves; --apply restores them at boot.
+add_executable(opiz13-fancurve tools/fancurve.cpp)
+target_compile_options(opiz13-fancurve PRIVATE -Wall -Wextra -Wpedantic)
+install(TARGETS opiz13-fancurve)
+install(FILES opiz13-fancurve.service DESTINATION lib/systemd/system)

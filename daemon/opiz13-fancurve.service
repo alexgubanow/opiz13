@@ -1,0 +1,11 @@
+[Unit]
+Description=OPiZ13 fan curves from /etc/opiz13/fan-curves.conf
+After=systemd-modules-load.service systemd-udev-settle.service
+ConditionPathExists=/etc/opiz13/fan-curves.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/opiz13-fancurve --apply
+
+[Install]
+WantedBy=multi-user.target
