@@ -58,15 +58,16 @@ second at full speed first.
 
 The curves in `dts/opiz13.dts` (speed in 0–255):
 
-| °C | 44 | 45 | 48 | 50 | 52 | 55 | 57 | 60 |
+| °C | 59 | 60 | 65 | 68 | 70 | 74 | 75 | 80 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Fan 1 | off | 90 | 120 | 140 | 164 | 200 | 222 | 255 |
-| Fan 2 | off | off | off | off | 107 | 160 | 207 | 255 |
+| Fan 1 | off | 90 | 140 | 176 | 200 | 244 | 255 | 255 |
+| Fan 2 | off | off | off | 90 | 116 | 170 | 184 | 255 |
 
 Each curve goes from off straight to 90 (about 35 %) within one degree: below about a third
 of full power a 2-pin fan tends to stall.
 
-Both reach full speed before the CPU's own 60 °C passive trip, where it starts to throttle.
+The H616 idles at 55–60 °C on its small heatsink, so both start above that: quiet at
+rest, ramping up under load. The kernel's own critical trip (shutdown) is at 110 °C.
 
 ```sh
 ls /proc/device-tree/thermal-zones/             # must list cpu-thermal
@@ -88,7 +89,7 @@ echo 2 | sudo tee pwm1_enable                   # back to the curve (0 = full sp
 echo 52000 | sudo tee pwm1_auto_point3_temp     # move a curve point, live
 ```
 
-Checks: both fans still below 44 °C; under load (`yes > /dev/null &` four times)
+Checks: both fans still at idle (below 59 °C); under load (`yes > /dev/null &` four times)
 fan 1 starts with a 1 s burst, then settles at its curve speed and rises with the
-temperature, fan 2 joins above 50 °C; the fan LEDs dim with the speed. Fan 1 still
+temperature, fan 2 joins above 67 °C; the fan LEDs dim with the speed. Fan 1 still
 blips for 1–2 s while U-Boot starts, before Linux.

@@ -16,7 +16,8 @@
  *   PWM at 50 Hz, each with a speed curve over the CPU temperature (cpu-thermal),
  *   3 C hysteresis on the way down. Curves: <millidegrees C, speed 0-255> pairs,
  *   2 to 5 points; editable live as pwmN_auto_pointM_* in its hwmon device.
- *   Both stay below the 60 C passive trip where the CPU starts to throttle.
+ *   The CPU idles at 55-60 C, so both start above that; the kernel's own
+ *   critical trip (shutdown) is at 110 C.
  *
  * Replaces opiz13-bench-spi1: load one or the other, never both. GPIO flags
  * are numeric because armbian-add-overlay runs dtc without the C
@@ -52,16 +53,20 @@
 
 				fan1 {
 					gpios = <&pio 2 5 0>;			/* PC5 */
-					/* Off, then straight to a speed a 2-pin fan keeps turning at. */
-					opiz13,curve = <44000 0>, <45000 90>, <50000 140>,
-						       <55000 200>, <60000 255>;
+					/*
+					 * The CPU idles at 55-60 C on its small heatsink: quiet
+					 * there, then off -> 90 (a speed a 2-pin fan keeps
+					 * turning at), full by 75 C.
+					 */
+					opiz13,curve = <59000 0>, <60000 90>, <65000 140>,
+						       <70000 200>, <75000 255>;
 				};
 
 				fan2 {
 					gpios = <&pio 2 11 0>;		/* PC11 */
-					/* Joins later, as a booster. */
-					opiz13,curve = <50000 0>, <51000 90>, <55000 160>,
-						       <59000 255>;
+					/* Joins under real load, as a booster. */
+					opiz13,curve = <67000 0>, <68000 90>, <74000 170>,
+						       <80000 255>;
 				};
 			};
 		};
