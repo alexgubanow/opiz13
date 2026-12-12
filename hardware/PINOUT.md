@@ -33,11 +33,11 @@ Linux GPIO line numbers are on the H616 main pin controller (`300b000.pinctrl`, 
 | 19 | PH7 | 231 | SPI1 MOSI | OLED, 74AHCT595 DS | |
 | 20 | – | – | GND | | |
 | 21 | PH8 | 232 | SPI1 MISO → button | push button, R13 10k to GND (bodge 3), CN7 pin 2 | E18 debug data while flashing (bodge 8) |
-| 22 | PC7 | 71 | BUZZ2 | S8050 → SFN-1207PA5.0 | passive |
+| 22 | PC7 | 71 | BUZZ2 | R33, Q8 S8050 → BUZZER1 YS-MBZ12085C05R42 (5 V) | passive; net and part numbers cross over (BUZZ2 drives BUZZER1) |
 | 23 | PH6 | 230 | SPI1 CLK | OLED, 74AHCT595 SHCP, U3 → LED8 | |
 | 24 | PH9 | 233 | SPI1 CS1 | OLED CS | native CS1, not a GPIO chip select |
 | 25 | – | – | GND | | |
-| 26 | PC10 | 74 | BUZZ1 | S8050 → YS-MBZ12085C05R42 | passive |
+| 26 | PC10 | 74 | BUZZ1 | R35, Q9 S8050 → BUZZER2 SFN-1207PA5.0 (5 V) | passive; net and part numbers cross over (BUZZ1 drives BUZZER2) |
 
 SPI1 CS0 is not routed to any pin. The 595 + LED chain sits on CS0 and is gated by MR#
 instead, so OLED traffic on CS1 never reaches it.

@@ -31,3 +31,10 @@ add_executable(opiz13-fancurve tools/fancurve.cpp)
 target_compile_options(opiz13-fancurve PRIVATE -Wall -Wextra -Wpedantic)
 install(TARGETS opiz13-fancurve)
 install(FILES opiz13-fancurve.service DESTINATION lib/systemd/system)
+
+# Sounds on the buzzers (opiz13-tone): boot/shutdown, console logon/logoff,
+# temperature alarm.
+add_executable(opiz13-chime tools/chime.cpp)
+target_compile_options(opiz13-chime PRIVATE -Wall -Wextra -Wpedantic)
+install(TARGETS opiz13-chime)
+install(FILES opiz13-chime.service opiz13-chime-watch.service DESTINATION lib/systemd/system)

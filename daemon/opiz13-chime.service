@@ -1,0 +1,15 @@
+[Unit]
+Description=OPiZ13 boot and shutdown sounds
+# After the boot is through, so the sound means "ready". Stopped early in a
+# shutdown or reboot, which plays the shutdown sound while the system still runs.
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/opiz13-chime boot
+ExecStop=/usr/local/bin/opiz13-chime shutdown
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

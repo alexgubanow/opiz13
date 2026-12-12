@@ -18,6 +18,8 @@
  *   2 to 5 points; editable live as pwmN_auto_pointM_* in its hwmon device.
  *   The CPU idles at 55-60 C, so both start above that; the kernel's own
  *   critical trip (shutdown) is at 110 C.
+ * - Buzzers on opiz13-tone: BUZZ1 = PC10 (header 26), BUZZ2 = PC7 (header 22),
+ *   passive, on 5 V. Each is an input device with EV_SND (console bell, tones).
  *
  * Replaces opiz13-bench-spi1: load one or the other, never both. GPIO flags
  * are numeric because armbian-add-overlay runs dtc without the C
@@ -75,6 +77,27 @@
 					/* Joins under real load, as a booster. */
 					opiz13,curve = <67000 0>, <68000 90>, <74000 170>,
 						       <80000 255>;
+				};
+			};
+
+			/*
+			 * Buzzers, numbered by net name. The schematic's part
+			 * designators cross over: net BUZZ1 drives BUZZER2 and
+			 * net BUZZ2 drives BUZZER1. Both on 5 V, always on.
+			 */
+			tone {
+				compatible = "opiz13,tone";
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				buzzer@0 {				/* BUZZ1: header 26, Q9, BUZZER2 SFN-1207PA5.0 */
+					reg = <0>;
+					gpios = <&pio 2 10 0>;		/* PC10 */
+				};
+
+				buzzer@1 {				/* BUZZ2: header 22, Q8, BUZZER1 YS-MBZ12085C05R42 */
+					reg = <1>;
+					gpios = <&pio 2 7 0>;		/* PC7 */
 				};
 			};
 		};

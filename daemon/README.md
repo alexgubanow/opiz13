@@ -109,3 +109,36 @@ sudo systemctl enable opiz13-fancurve    # after make && sudo make install
 
 `OPIZ13_FAN_HWMON=<folder>` points it at a fake hwmon folder, and `--snapshot` draws one
 frame to stdout: handy for working on the tool off the board.
+
+# opiz13-chime
+
+Sounds on the two buzzers, through `kernel/drivers/opiz13-tone` (each buzzer is a
+standard Linux beeper there, so the console bell beeps too). Two buzzers, two voices.
+
+```sh
+sudo opiz13-chime boot              # also shutdown, logon, logoff, alarm
+sudo opiz13-chime tone 2700 500 1   # 2.7 kHz for 0.5 s on buzzer 1
+sudo opiz13-chime play my.tune
+opiz13-chime print boot             # what a tune plays, as text (no buzzers needed)
+```
+
+A tune is plain text: `tempo 120`, then `v1:` and `v2:` lines of notes such as
+`c7/8` (letter, `#` or `b`, octave with a4 = 440 Hz, `/` length, `.` for dotted) and
+`r/4` rests. The buzzers are loudest in octaves 6 and 7. The format is described at the
+top of `tools/chime.cpp`; `print` shows exactly when each buzzer starts and stops.
+
+Turn the sounds on (after `make && sudo make install`):
+
+```sh
+# boot and shutdown/reboot
+sudo systemctl enable opiz13-chime
+
+# CPU temperature alarm: 85 C, repeated every 30 s while hot, quiet under 80 C
+sudo systemctl enable --now opiz13-chime-watch
+
+# logon and logoff on the console only (login's PAM stack; SSH uses its own, so stays quiet)
+echo 'session optional pam_exec.so quiet /usr/local/bin/opiz13-chime --pam' | sudo tee -a /etc/pam.d/login
+```
+
+`--pam` answers pam_exec at once and plays in the background, so a login never waits
+for the sound. To stop the logon sounds, delete that line from `/etc/pam.d/login`.

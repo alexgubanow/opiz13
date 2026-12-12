@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: MIT
+//
+// opiz13-chime: sounds on the face board buzzers, through opiz13-tone's input
+// devices ("OPiZ13 buzzer 1" and "2", EV_SND). Two buzzers, two voices.
+//
+//   opiz13-chime boot|shutdown|logon|logoff|alarm   a built-in sound
+//   opiz13-chime play FILE                          a tune file (format below)
+//   opiz13-chime tone HZ [MS] [1|2]                 one tone, for testing
+//   opiz13-chime print NAME|FILE                    what a tune plays, as text
+//   opiz13-chime --pam                              from pam_exec: logon/logoff
+//   opiz13-chime --watch [--alarm-at C] [--clear-at C]
+//                                                   CPU temperature alarm
+//
+// Tune format, one statement per line; a # at the start of a word starts a comment:
+//
+//   tempo 120              quarter notes per minute (default 120)
+//   v1: c7/8 e7/8 g7/4.    voice 1 (buzzer 1)
+//   v2: r/8 c7/8 e7/4.     voice 2 (buzzer 2); v1:/v2: lines add up in order
+//
+// A note is a letter a-g, an optional # or b, an octave (a4 = 440 Hz), then
+// /N for its length (1 whole, 2 half, 4 quarter, 8, 16, 32; default 4) and an
+// optional dot for half as long again. r is a rest. Each note sounds for most
+// of its length and leaves a short gap, so repeated notes stay separate. The
+// buzzers are loudest around 2-4 kHz, octaves 6 and 7.
+//
+// Only one sound plays at a time: others wait their turn (a lock file in /run).
+
+#include <fcntl.h>
+#include <linux/input.h>
+#include <signal.h>
+#include <sys/file.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cctype>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+volatile sig_atomic_t g_stop = 0;
+extern "C" void on_signal(int) { g_stop = 1; }
+
+constexpr int VOICES = 2;
+constexpr const char* LOCK = "/run/opiz13-chime.lock";
+
+// --- the built-in sounds -----------------------------------------------------------
+
+struct Builtin {
+    const char* name;
+    const char* tune;
+};
+
+// Short and in the buzzers' loud range. Rising for coming up, falling for going
+// away; the second voice echoes the first a sixteenth later.
+constexpr Builtin BUILTINS[] = {
+    {"boot",
+     "tempo 120\n"
+     "v1: g6/16 c7/16 e7/16 g7/4\n"
+     "v2: r/16 g6/16 c7/16 e7/4\n"},
+    {"shutdown",
+     "tempo 120\n"
+     "v1: g7/16 e7/16 c7/16 g6/4\n"
+     "v2: r/16 g7/16 e7/16 c7/4\n"},
+    {"logon",
+     "tempo 140\n"
+     "v1: e7/16 a7/8\n"
+     "v2: c7/16 e7/8\n"},
+    {"logoff",
+     "tempo 140\n"
+     "v1: a7/16 e7/8\n"
+     "v2: e7/16 c7/8\n"},
+    {"alarm",
+     "tempo 120\n"
+     "v1: a7/16 e7/16 a7/16 e7/16 a7/16 e7/16\n"
+     "v2: a6/16 e6/16 a6/16 e6/16 a6/16 e6/16\n"},
+};
+
+std::optional<std::string> builtin(const std::string& name) {
+    for (const auto& b : BUILTINS)
+        if (name == b.name) return std::string(b.tune);
+    return std::nullopt;
+}
+
+// --- tunes -----------------------------------------------------------------------
+
+struct Note {
+    int hz;          // 0 = rest
+    double beats;    // in quarter notes
+};
+
+struct Tune {
+    double tempo = 120;
+    std::vector<Note> voice[VOICES];
+};
+
+int note_hz(const std::string& tok, size_t& i) {
+    static constexpr int SEMI[] = {9, 11, 0, 2, 4, 5, 7};   // a b c d e f g
+    const char letter = static_cast<char>(std::tolower(tok[i]));
+    if (letter == 'r') {
+        ++i;
+        return 0;
+    }
+    if (letter < 'a' || letter > 'g') throw std::invalid_argument("bad note '" + tok + "'");
+    int semi = SEMI[letter - 'a'];
+    ++i;
+    if (i < tok.size() && tok[i] == '#') ++semi, ++i;
+    else if (i < tok.size() && tok[i] == 'b') --semi, ++i;
+    if (i >= tok.size() || !std::isdigit(static_cast<unsigned char>(tok[i])))
+        throw std::invalid_argument("note '" + tok + "' needs an octave");
+    const int octave = tok[i++] - '0';
+    const int midi = 12 * (octave + 1) + semi;
+    return static_cast<int>(std::lround(440.0 * std::pow(2.0, (midi - 69) / 12.0)));
+}
+
+Note parse_note(const std::string& tok) {
+    size_t i = 0;
+    Note n{note_hz(tok, i), 1.0};
+    if (i < tok.size() && tok[i] == '/') {
+        size_t used = 0;
+        const int len = std::stoi(tok.substr(i + 1), &used);
+        if (len != 1 && len != 2 && len != 4 && len != 8 && len != 16 && len != 32)
+            throw std::invalid_argument("length in '" + tok + "' is 1, 2, 4, 8, 16 or 32");
+        n.beats = 4.0 / len;
+        i += 1 + used;
+    }
+    if (i < tok.size() && tok[i] == '.') {
+        n.beats *= 1.5;
+        ++i;
+    }
+    if (i != tok.size()) throw std::invalid_argument("bad note '" + tok + "'");
+    return n;
+}
+
+Tune parse_tune(const std::string& text) {
+    Tune t;
+    std::istringstream in(text);
+    std::string line;
+    for (int lineno = 1; std::getline(in, line); ++lineno) {
+        try {
+            // A comment starts at a # that begins a word (c#7 is a note).
+            for (size_t h = line.find('#'); h != std::string::npos; h = line.find('#', h + 1))
+                if (h == 0 || std::isspace(static_cast<unsigned char>(line[h - 1]))) {
+                    line.erase(h);
+                    break;
+                }
+            std::istringstream words(line);
+            std::string head;
+            if (!(words >> head)) continue;
+            if (head == "tempo") {
+                if (!(words >> t.tempo) || t.tempo < 20 || t.tempo > 400)
+                    throw std::invalid_argument("tempo is 20-400");
+                continue;
+            }
+            int v = -1;
+            if (head == "v1:") v = 0;
+            else if (head == "v2:") v = 1;
+            else throw std::invalid_argument("expected tempo, v1: or v2:, got '" + head + "'");
+            std::string tok;
+            while (words >> tok) t.voice[v].push_back(parse_note(tok));
+        } catch (const std::exception& e) {
+            throw std::invalid_argument("line " + std::to_string(lineno) + ": " + e.what());
+        }
+    }
+    return t;
+}
+
+// --- the buzzers -------------------------------------------------------------------
+
+// /dev/input/eventN whose device name is "OPiZ13 buzzer <n>".
+std::optional<std::string> find_buzzer(int n) {
+    const std::string want = "OPiZ13 buzzer " + std::to_string(n);
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator("/sys/class/input", ec)) {
+        const auto name = e.path().filename().string();
+        if (name.rfind("event", 0) != 0) continue;
+        std::string dev;
+        std::getline(std::ifstream(e.path() / "device" / "name"), dev);
+        if (dev == want) return "/dev/input/" + name;
+    }
+    return std::nullopt;
+}
+
+class Buzzers {
+public:
+    Buzzers() {
+        for (int v = 0; v < VOICES; ++v) {
+            if (const auto path = find_buzzer(v + 1)) fd_[v] = ::open(path->c_str(), O_WRONLY | O_CLOEXEC);
+            if (fd_[v] >= 0) any_ = true;
+        }
+        if (!any_) throw std::runtime_error("no OPiZ13 buzzer input devices; is opiz13-tone loaded?");
+    }
+    ~Buzzers() {
+        for (int v = 0; v < VOICES; ++v) {
+            if (fd_[v] < 0) continue;
+            set(v, 0);
+            ::close(fd_[v]);
+        }
+    }
+    Buzzers(const Buzzers&) = delete;
+    Buzzers& operator=(const Buzzers&) = delete;
+
+    bool has(int v) const { return fd_[v] >= 0; }
+
+    void set(int v, int hz) {
+        if (fd_[v] < 0) return;
+        input_event ev{};
+        ev.type = EV_SND;
+        ev.code = SND_TONE;
+        ev.value = hz;
+        (void)!::write(fd_[v], &ev, sizeof ev);
+    }
+
+private:
+    int fd_[VOICES] = {-1, -1};
+    bool any_ = false;
+};
+
+// Waits on the monotonic clock until `ns` after `start`. False if a signal
+// asked to stop.
+bool sleep_until(const timespec& start, int64_t ns) {
+    timespec at = start;
+    at.tv_sec += ns / 1000000000;
+    at.tv_nsec += ns % 1000000000;
+    if (at.tv_nsec >= 1000000000) {
+        at.tv_sec += 1;
+        at.tv_nsec -= 1000000000;
+    }
+    while (!g_stop) {
+        const int r = ::clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &at, nullptr);
+        if (r == 0) return true;
+        if (r != EINTR) return false;
+    }
+    return false;
+}
+
+struct Event {
+    int64_t at_ns;
+    int voice;
+    int hz;   // 0 = silent
+};
+
+// Both voices as one list of tone changes in time order.
+std::vector<Event> schedule(const Tune& t) {
+    std::vector<Event> events;
+    const double beat_ns = 60e9 / t.tempo;
+    for (int v = 0; v < VOICES; ++v) {
+        int64_t at = 0;
+        for (const auto& n : t.voice[v]) {
+            const auto len = static_cast<int64_t>(n.beats * beat_ns);
+            // A short gap at the end of each note: 10 %, 10-40 ms.
+            const auto gap = std::clamp<int64_t>(len / 10, 10'000'000, 40'000'000);
+            if (n.hz) {
+                events.push_back({at, v, n.hz});
+                events.push_back({at + std::max<int64_t>(len - gap, len / 2), v, 0});
+            }
+            at += len;
+        }
+    }
+    // Stable: at the same instant a stop comes before the next start.
+    std::stable_sort(events.begin(), events.end(),
+                     [](const Event& a, const Event& b) { return a.at_ns < b.at_ns; });
+    return events;
+}
+
+// Plays both voices together, on one clock.
+void play(Buzzers& bz, const Tune& t) {
+    const auto events = schedule(t);
+    timespec start{};
+    ::clock_gettime(CLOCK_MONOTONIC, &start);
+    for (const auto& e : events) {
+        if (!sleep_until(start, e.at_ns)) break;
+        bz.set(e.voice, e.hz);
+    }
+    for (int v = 0; v < VOICES; ++v) bz.set(v, 0);
+}
+
+// One sound at a time, system-wide: the lock waits for the one playing.
+class PlayLock {
+public:
+    PlayLock() {
+        fd_ = ::open(LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd_ >= 0) ::flock(fd_, LOCK_EX);
+    }
+    ~PlayLock() {
+        if (fd_ >= 0) ::close(fd_);
+    }
+    PlayLock(const PlayLock&) = delete;
+    PlayLock& operator=(const PlayLock&) = delete;
+
+private:
+    int fd_ = -1;
+};
+
+void play_text(const std::string& text) {
+    const Tune t = parse_tune(text);
+    PlayLock lock;
+    Buzzers bz;
+    play(bz, t);
+}
+
+// --- pam_exec ------------------------------------------------------------------------
+
+// pam_exec runs us at session open and close, and waits for us: answer at once
+// and play from a child in the background, so login is never held up.
+int pam_mode() {
+    const char* type = std::getenv("PAM_TYPE");
+    const char* sound = nullptr;
+    if (type && std::strcmp(type, "open_session") == 0) sound = "logon";
+    else if (type && std::strcmp(type, "close_session") == 0) sound = "logoff";
+    if (!sound) return 0;
+
+    const pid_t pid = ::fork();
+    if (pid != 0) return 0;   // parent (or fork failed): pam_exec carries on
+    ::setsid();
+    const int null = ::open("/dev/null", O_RDWR);
+    if (null >= 0) {
+        ::dup2(null, 0);
+        ::dup2(null, 1);
+        ::dup2(null, 2);
+        if (null > 2) ::close(null);
+    }
+    try {
+        play_text(*builtin(sound));
+    } catch (...) {
+    }
+    ::_exit(0);
+}
+
+// --- temperature alarm ----------------------------------------------------------------
+
+std::optional<fs::path> find_zone(const std::string& type) {
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator("/sys/class/thermal", ec)) {
+        if (e.path().filename().string().rfind("thermal_zone", 0) != 0) continue;
+        std::string t;
+        std::getline(std::ifstream(e.path() / "type"), t);
+        if (t == type) return e.path() / "temp";
+    }
+    return std::nullopt;
+}
+
+// Sounds the alarm when the CPU reaches `alarm_at`, again every 30 s while it
+// stays hot, and stops once it is back under `clear_at`.
+int watch_mode(double alarm_at, double clear_at) {
+    using namespace std::chrono;
+    const auto zone = find_zone("cpu-thermal");
+    if (!zone) {
+        std::cerr << "opiz13-chime: no cpu-thermal zone\n";
+        return 1;
+    }
+    std::cerr << "opiz13-chime: watching " << zone->string() << ", alarm at " << alarm_at
+              << " C, clear under " << clear_at << " C\n";
+    bool hot = false;
+    auto next_alarm = steady_clock::now();
+    while (!g_stop) {
+        long mc = 0;
+        if (std::ifstream(*zone) >> mc) {
+            const double c = mc / 1000.0;
+            if (!hot && c >= alarm_at) {
+                hot = true;
+                next_alarm = steady_clock::now();
+                std::cerr << "opiz13-chime: CPU at " << c << " C: alarm\n";
+            } else if (hot && c < clear_at) {
+                hot = false;
+                std::cerr << "opiz13-chime: CPU back to " << c << " C\n";
+            }
+            if (hot && steady_clock::now() >= next_alarm) {
+                try {
+                    play_text(*builtin("alarm"));
+                } catch (const std::exception& e) {
+                    std::cerr << "opiz13-chime: " << e.what() << "\n";
+                }
+                next_alarm = steady_clock::now() + 30s;
+            }
+        }
+        for (int i = 0; i < 20 && !g_stop; ++i) std::this_thread::sleep_for(100ms);   // 2 s
+    }
+    return 0;
+}
+
+void usage() {
+    std::cout << "usage: opiz13-chime boot|shutdown|logon|logoff|alarm\n"
+                 "       opiz13-chime play FILE\n"
+                 "       opiz13-chime tone HZ [MS] [1|2]\n"
+                 "       opiz13-chime print NAME|FILE\n"
+                 "       opiz13-chime --pam\n"
+                 "       opiz13-chime --watch [--alarm-at C] [--clear-at C]\n"
+                 "Sounds on the face board buzzers (opiz13-tone). Tune format: see the source.\n";
+}
+
+}   // namespace
+
+int main(int argc, char** argv) {
+    struct sigaction sa{};
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+
+    const std::vector<std::string> args(argv + 1, argv + argc);
+    try {
+        if (args.empty() || args[0] == "-h" || args[0] == "--help") {
+            usage();
+            return args.empty() ? 1 : 0;
+        }
+        const std::string& cmd = args[0];
+        if (cmd == "--pam") return pam_mode();
+        if (cmd == "--watch") {
+            double alarm_at = 85, clear_at = 80;
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (i + 1 >= args.size()) throw std::invalid_argument(args[i] + " needs a value");
+                if (args[i] == "--alarm-at") alarm_at = std::stod(args[++i]);
+                else if (args[i] == "--clear-at") clear_at = std::stod(args[++i]);
+                else throw std::invalid_argument("unknown option " + args[i]);
+            }
+            if (clear_at >= alarm_at) throw std::invalid_argument("--clear-at must be under --alarm-at");
+            return watch_mode(alarm_at, clear_at);
+        }
+        if (cmd == "play") {
+            if (args.size() != 2) throw std::invalid_argument("play needs a FILE");
+            std::ifstream f(args[1]);
+            if (!f) throw std::runtime_error("can't read " + args[1]);
+            std::stringstream text;
+            text << f.rdbuf();
+            play_text(text.str());
+            return 0;
+        }
+        if (cmd == "print") {
+            if (args.size() != 2) throw std::invalid_argument("print needs a NAME or FILE");
+            std::string text;
+            if (const auto b = builtin(args[1])) {
+                text = *b;
+            } else {
+                std::ifstream f(args[1]);
+                if (!f) throw std::runtime_error("no built-in sound or file " + args[1]);
+                std::stringstream s;
+                s << f.rdbuf();
+                text = s.str();
+            }
+            for (const auto& e : schedule(parse_tune(text)))
+                std::printf("%7.1f ms  buzzer %d  %s\n", e.at_ns / 1e6, e.voice + 1,
+                            e.hz ? (std::to_string(e.hz) + " Hz").c_str() : "off");
+            return 0;
+        }
+        if (cmd == "tone") {
+            if (args.size() < 2) throw std::invalid_argument("tone needs HZ");
+            const int hz = std::stoi(args[1]);
+            const int ms = args.size() > 2 ? std::stoi(args[2]) : 500;
+            const int which = args.size() > 3 ? std::stoi(args[3]) : 1;
+            if (which != 1 && which != 2) throw std::invalid_argument("buzzer is 1 or 2");
+            PlayLock lock;
+            Buzzers bz;
+            if (!bz.has(which - 1)) throw std::runtime_error("no buzzer " + std::to_string(which));
+            bz.set(which - 1, hz);
+            timespec start{};
+            ::clock_gettime(CLOCK_MONOTONIC, &start);
+            sleep_until(start, static_cast<int64_t>(ms) * 1000000);
+            return 0;   // Buzzers' destructor stops the tone
+        }
+        if (const auto tune = builtin(cmd)) {
+            play_text(*tune);
+            return 0;
+        }
+        throw std::invalid_argument("unknown command " + cmd);
+    } catch (const std::exception& e) {
+        std::cerr << "opiz13-chime: " << e.what() << "\n";
+        return 1;
+    }
+}

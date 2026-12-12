@@ -1,0 +1,12 @@
+[Unit]
+Description=OPiZ13 CPU temperature alarm on the buzzers
+After=systemd-modules-load.service
+
+[Service]
+# Alarm at 85 C, again every 30 s while hot, quiet again under 80 C.
+ExecStart=/usr/local/bin/opiz13-chime --watch --alarm-at 85 --clear-at 80
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

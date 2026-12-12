@@ -7,9 +7,10 @@ Our drivers and the device tree overlays that bind them. Drivers are GPL-2.0-onl
 | --- | --- |
 | `drivers/opiz13-oled/` | DRM driver for the 1.3" SH1106 OLED on SPI1 CS1: `/dev/dri/card*`, `/dev/fb0`, contrast in `/sys/class/backlight` |
 | `drivers/opiz13-fan/` | The two fans: software PWM, a speed curve per fan over the CPU temperature, hwmon interface |
-| `dts/opiz13.dts` | The board overlay: 3V3 rail as a regulator, SPI1 with the OLED on CS1 and a spidev for the 595 on CS0 (until `opiz13-595`), the fans and their curves |
+| `drivers/opiz13-tone/` | The two buzzers as standard beepers (input devices with EV_SND): tones, the console bell; `opiz13-chime` plays tunes on them |
+| `dts/opiz13.dts` | The board overlay: 3V3 rail as a regulator, SPI1 with the OLED on CS1 and a spidev for the 595 on CS0 (until `opiz13-595`), the fans and their curves, the buzzers |
 
-More drivers follow (`opiz13-pwr`, `leds-opiz13`, `opiz13-tone`, `opiz13-595`),
+More drivers follow (`opiz13-pwr`, `leds-opiz13`, `opiz13-595`),
 and the overlay grows with them.
 
 ## The rule every driver here keeps: power before bus
@@ -93,3 +94,26 @@ Checks: both fans still at idle (below 59 °C); under load (`yes > /dev/null &` 
 fan 1 starts with a 1 s burst, then settles at its curve speed and rises with the
 temperature, fan 2 joins above 67 °C; the fan LEDs dim with the speed. Fan 1 still
 blips for 1–2 s while U-Boot starts, before Linux.
+
+## opiz13-tone
+
+Both buzzers are passive: they only sound while their line is toggled, and the header
+pins have no hardware PWM. So an hrtimer toggles each line at twice the tone frequency
+(20 Hz to 10 kHz). Each buzzer is an input device with `EV_SND`, the interface of the PC
+speaker driver: `SND_TONE <Hz>` starts a tone, `0` stops it, `SND_BELL` is the console
+bell at 2 kHz. Every tone ends with the line low, transistor off.
+
+Buzzer 1 is net BUZZ1 (PC10, header 26) and buzzer 2 is BUZZ2 (PC7, header 22). On the
+schematic the parts cross over: BUZZ1 drives BUZZER2 (SFN-1207PA5.0) and BUZZ2 drives
+BUZZER1 (YS-MBZ12085C05R42). Both run from 5 V, so there is no rail to switch on first.
+
+```sh
+cd ~/opiz13/kernel/drivers/opiz13-tone && make && sudo make install
+sudo armbian-add-overlay ~/opiz13/kernel/dts/opiz13.dts
+sudo reboot
+```
+
+Checks: `cat /proc/bus/input/devices` lists "OPiZ13 buzzer 1" and "OPiZ13 buzzer 2";
+`printf '\a'` on the console beeps both; `sudo opiz13-chime tone 2700 500 1` and
+`... 2` beep one each: buzzer 1 is the SFN-1207PA5.0 (BUZZER2 on the board), buzzer 2
+the YS-MBZ12085C05R42 (BUZZER1).
