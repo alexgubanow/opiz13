@@ -36,18 +36,18 @@ How it works:
 ```sh
 sudo apt install clang cmake ninja-build linux-libc-dev
 cd ~/opiz13/daemon
-cmake --preset default && cmake --build --preset default
-sudo ./build/opiz13d                 # Ctrl-C to stop
-sudo ./build/opiz13d --page 1        # stay on ENV
+make && sudo make install
+sudo opiz13d                         # Ctrl-C to stop
+sudo opiz13d --page 1                # stay on ENV
 ```
 
 Options: `--page 1|2|3`, `--interval SECONDS`, `--font PATH`, `--no-sensors`.
 
-Start at boot:
+`sudo make install` puts opiz13d and opiz13-fancurve in /usr/local/bin, the font in
+/usr/local/share/opiz13 and the systemd units in /usr/local/lib/systemd/system;
+`sudo make uninstall` takes them out again. Start at boot:
 
 ```sh
-sudo cmake --install build           # /usr/local/bin/opiz13d, font, systemd unit
-sudo systemctl daemon-reload
 sudo systemctl enable --now opiz13d
 ```
 
@@ -83,9 +83,7 @@ Curves in the driver reset at reboot. `opiz13-fancurve.service` loads the saved 
 boot (`opiz13-fancurve --apply`):
 
 ```sh
-sudo cmake --install build
-sudo systemctl daemon-reload
-sudo systemctl enable opiz13-fancurve
+sudo systemctl enable opiz13-fancurve    # after make && sudo make install
 ```
 
 `OPIZ13_FAN_HWMON=<folder>` points it at a fake hwmon folder, and `--snapshot` draws one

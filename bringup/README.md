@@ -23,15 +23,15 @@ Run them on the Orange Pi itself.
    sudo reboot
    ```
 
-4. Build the tool with Clang (C++20, no libraries: it uses the kernel's GPIO v2 and spidev
+4. Build and install the tools with Clang (C++20, no libraries: it uses the kernel's GPIO v2 and spidev
    interfaces directly):
 
    ```sh
-   cmake --preset default && cmake --build --preset default
+   make && sudo make install
    ```
 
 5. Check: `ls /dev/spidev*` should show an `N.0` and `N.1` pair, and
-   `sudo ./build/opiz13-bench info` should find both the gpiochip and the SPI bus.
+   `sudo opiz13-bench info` should find both the gpiochip and the SPI bus.
 
 The SPI1 overlay leaves MISO (PH8) out of SPI so the button can use it. Header pin 24
 (PH9) is SPI1 **CS1**, so the OLED is `/dev/spidevN.1`. The 595 + LED chain is on CS0
@@ -40,7 +40,7 @@ the latch (PC15) itself.
 
 ## Tests
 
-Run each with `sudo ./build/opiz13-bench <command>`.
+Run each with `sudo opiz13-bench <command>`.
 
 | # | Command | Pass when |
 | --- | --- | --- |
@@ -146,9 +146,9 @@ so the board needs no change:
 ```sh
 # Koenkk Z-Stack-firmware: coordinator/Z-Stack_Home_1.2/bin/default/CC2530_DEFAULT_20211115.zip
 unzip CC2530_DEFAULT_20211115.zip
-./build/opiz13-ccflash patch-e18 CC2530ZNP-Prod.hex znp-e18.bin
-sudo ./build/opiz13-ccflash write znp-e18.bin
-sudo ./build/opiz13-bench e18 ping
+opiz13-ccflash patch-e18 CC2530ZNP-Prod.hex znp-e18.bin
+sudo opiz13-ccflash write znp-e18.bin
+sudo opiz13-bench e18 ping
 ```
 
 The patch changes 4 bytes in each of the image's two UART init routines, and 2 bytes
@@ -164,7 +164,7 @@ port first. Use the .hex from the zip: its .bin is not a flat flash image.
 The fan stage is an AP2302B low-side MOSFET, gate on PC5 (header 13) with R6 10k to GND,
 fan on CN12, LED3 + R7 from 5 V to the drain. Narrow it down:
 
-1. `sudo ./build/opiz13-bench --keep fan 1 off 30`, then measure the gate (Q6 gate or
+1. `sudo opiz13-bench --keep fan 1 off 30`, then measure the gate (Q6 gate or
    header 13) against GND.
 2. Gate near 0 V but the fan still runs: the MOSFET is shorted drain to source, there's a
    solder bridge on Q6 or CN12, or the fan is plugged across 5 V and GND instead of CN12.

@@ -36,7 +36,7 @@ inputs still read the 3.3 V SPI lines, and Q7S comes out at 5 V for step 2.
    At 5 V it would overdrive the CC2530's 3.3 V RESET pin; R19 keeps RESET pulled up,
    and the driver resets the E18 by power-cycling it.
 
-Check: pin 16 reads 5 V. `sudo ./build/opiz13-bench modules` lights LED5, LED11, LED12
+Check: pin 16 reads 5 V. `sudo opiz13-bench modules` lights LED5, LED11, LED12
 one at a time.
 
 ## 2. Status LEDs from the 595's Q7S
@@ -103,7 +103,7 @@ passes TX through.
    - 2 B → pin 5 (tied high, so the gate is a plain buffer).
    - 4 Y → E18 pin 11.
 
-Check: with the UART5 overlay loaded, `sudo ./build/opiz13-bench e18 check`. Switched
+Check: with the UART5 overlay loaded, `sudo opiz13-bench e18 check`. Switched
 off, the E18 must not answer AT, LED5 stays dark and 3V3_E18 reads about 0 V (the tool
 pauses for the meter). Switched on, it prints `No network` at boot and answers AT. This
 check needs Ebyte's firmware: after step 8, use `e18 ping` instead.
@@ -148,17 +148,17 @@ destroys Ebyte's firmware for good; the lock means it can't be backed up.
 2. Get Koenkk's `CC2530_DEFAULT_20211115.zip` (github.com/Koenkk/Z-Stack-firmware,
    `coordinator/Z-Stack_Home_1.2/bin/default`; the plain CC2530 build, not
    CC2591/CC2592) and unzip it. Use the `.hex`: the zip's `.bin` is not a flat flash image.
-3. `./build/opiz13-ccflash patch-e18 CC2530ZNP-Prod.hex znp-e18.bin` moves the UART to
+3. `opiz13-ccflash patch-e18 CC2530ZNP-Prod.hex znp-e18.bin` moves the UART to
    the E18's P1.4/P1.5, forces UART over SPI, and sets the E18 LEDs at every reset:
    LED6 RUN = radio up (synthesizer lock), LED7 NWK = frames on air. It must report three
    UART sites and the LED stub.
-4. `sudo ./build/opiz13-ccflash id` must show chip ID 0xA5, then
-   `sudo ./build/opiz13-ccflash write znp-e18.bin` erases, programs and verifies
+4. `sudo opiz13-ccflash id` must show chip ID 0xA5, then
+   `sudo opiz13-ccflash write znp-e18.bin` erases, programs and verifies
    (about 100 s).
 5. Remove the DC and DD wires (`opiz13-ccflash radioleds`, which tries other LED
    signals live, needs them back).
 
-Check: `sudo ./build/opiz13-bench e18 ping` sends 0xEF to leave TI's serial bootloader,
+Check: `sudo opiz13-bench e18 ping` sends 0xEF to leave TI's serial bootloader,
 then shows `Z-Stack: ... version 2.6.3, build 20211115`, and LED6 RUN lights once Z-Stack
 is up. If it stays silent,
 `opiz13-ccflash uarttest` drives the UART by hand to split wiring from firmware.
