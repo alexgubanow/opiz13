@@ -70,38 +70,38 @@ constexpr const char* LOCK = "/run/opiz13-chime.lock";
 
 struct Builtin {
     const char* name;
+    const char* desc;
     const char* tune;
 };
 
 // Short and in the buzzers' loud range. Rising for coming up, falling for going
-// away; the second voice echoes the first a sixteenth later.
+// away; where there is a second voice, it echoes the first a sixteenth later.
 constexpr Builtin BUILTINS[] = {
-    // Just "ready": two notes up.
-    {"boot",
+    {"boot", "blip: one short note, ready",
      "tempo 120\n"
-     "v1: c7/16 g7/8\n"},
-    {"shutdown",
+     "v1: g7/16\n"},
+    {"shutdown", "falling arpeggio",
      "tempo 120\n"
      "v1: g7/16 e7/16 c7/16 g6/4\n"
      "v2: r/16 g7/16 e7/16 c7/4\n"},
-    {"logon",
+    {"logon", "two notes up",
      "tempo 140\n"
      "v1: e7/16 a7/8\n"
      "v2: c7/16 e7/8\n"},
-    {"logoff",
+    {"logoff", "two notes down",
      "tempo 140\n"
      "v1: a7/16 e7/8\n"
      "v2: e7/16 c7/8\n"},
     // Overheating: the buzzers take turns, low on buzzer 1, high on the loud
     // buzzer 2. Always both, whatever chime.conf says.
-    {"alarm",
+    {"alarm", "the buzzers take turns, low and high, on both always",
      "tempo 120\n"
      "buzzers both\n"
      "v1: e7/16 r/16 e7/16 r/16 e7/16 r/16 e7/16 r/16\n"
      "v2: r/16 a7/16 r/16 a7/16 r/16 a7/16 r/16 a7/16\n"},
     // Failed console password: two low buzzes, the buzzers a semitone apart so
     // they clash on purpose.
-    {"err",
+    {"err", "two low buzzes, a semitone apart on two buzzers",
      "tempo 120\n"
      "v1: c6/8 c6/8\n"
      "v2: c#6/8 c#6/8\n"},
@@ -646,7 +646,10 @@ int main(int argc, char** argv) {
             for (const auto& name : names) {
                 const auto builtin_tune = compiled_in(name);
                 if (!builtin_tune) throw std::invalid_argument("no sound " + name);
-                std::vector<std::pair<Option, std::string>> all{{{"builtin", "the compiled-in default", {}}, *builtin_tune}};
+                std::string desc;
+                for (const auto& b : BUILTINS)
+                    if (name == b.name) desc = b.desc;
+                std::vector<std::pair<Option, std::string>> all{{{"builtin", desc, {}}, *builtin_tune}};
                 for (const auto& o : library(name)) all.push_back({o, read_file(o.file)});
                 for (const auto& [o, text] : all) {
                     if (g_stop) return 0;
