@@ -39,6 +39,12 @@ target_compile_options(opiz13-chime PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(opiz13-chime PRIVATE
   OPIZ13_SOUND_LIB="${CMAKE_INSTALL_FULL_DATADIR}/opiz13/sounds"
   OPIZ13_SOUND_SRC="${CMAKE_CURRENT_SOURCE_DIR}/sounds")
+# The library folder is ours alone: clear its tunes first, so options removed
+# from sounds/ do not linger in an installed copy.
+install(CODE "file(GLOB _old \"\$ENV{DESTDIR}${CMAKE_INSTALL_FULL_DATADIR}/opiz13/sounds/*.tune\")
+  if(_old)
+    file(REMOVE \${_old})
+  endif()")
 install(DIRECTORY sounds/ DESTINATION share/opiz13/sounds FILES_MATCHING PATTERN "*.tune")
 install(TARGETS opiz13-chime)
 install(FILES opiz13-chime.service opiz13-chime-watch.service DESTINATION lib/systemd/system)

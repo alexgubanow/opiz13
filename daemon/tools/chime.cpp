@@ -554,7 +554,7 @@ void usage() {
                  "       opiz13-chime list                    sounds, their options, which plays\n"
                  "       opiz13-chime demo [NAME...]          hear every option, named\n"
                  "       opiz13-chime use NAME OPTION|builtin pick one\n"
-                 "       opiz13-chime play FILE|NAME-OPTION\n"
+                 "       opiz13-chime play NAME OPTION|FILE|OPTION\n"
                  "       opiz13-chime tone HZ [MS] [1|2]\n"
                  "       opiz13-chime sweep [1|2] [FROM TO STEP]\n"
                  "       opiz13-chime print NAME|FILE\n"
@@ -595,19 +595,50 @@ int main(int argc, char** argv) {
             return watch_mode(alarm_at, clear_at);
         }
         if (cmd == "play") {
-            if (args.size() != 2) throw std::invalid_argument("play needs a FILE or a library name");
+            // play NAME OPTION | play FILE | play NAME-OPTION | play OPTION (if only
+            // one sound has it). OPTION may be builtin.
+            if (args.size() == 3) {
+                if (args[2] == "builtin") {
+                    const auto t = compiled_in(args[1]);
+                    if (!t) throw std::invalid_argument("no sound " + args[1]);
+                    play_text(*t);
+                    return 0;
+                }
+                for (const auto& o : library(args[1]))
+                    if (o.name == args[2]) {
+                        play_text(read_file(o.file));
+                        return 0;
+                    }
+                throw std::invalid_argument("no option " + args[2] + " for " + args[1] +
+                                            " (opiz13-chime list)");
+            }
+            if (args.size() != 2) throw std::invalid_argument("play NAME OPTION, or play FILE");
             if (std::ifstream f(args[1]); f) {
                 std::stringstream text;
                 text << f.rdbuf();
                 play_text(text.str());
                 return 0;
             }
-            // A library option by name: play boot-sunrise
             if (const auto dir = library_dir(); dir && fs::exists(*dir / (args[1] + ".tune"))) {
                 play_text(read_file(*dir / (args[1] + ".tune")));
                 return 0;
             }
-            throw std::runtime_error("no file or library sound " + args[1]);
+            std::vector<Option> found;
+            std::string where;
+            for (const auto& b : BUILTINS)
+                for (const auto& o : library(b.name))
+                    if (o.name == args[1]) {
+                        found.push_back(o);
+                        where += std::string(where.empty() ? "" : ", ") + b.name;
+                    }
+            if (found.size() == 1) {
+                play_text(read_file(found[0].file));
+                return 0;
+            }
+            if (found.size() > 1)
+                throw std::invalid_argument(args[1] + " is an option of " + where +
+                                            ": play NAME " + args[1]);
+            throw std::runtime_error("no file, sound or option " + args[1] + " (opiz13-chime list)");
         }
         if (cmd == "buzzers") {
             if (args.size() == 1) {

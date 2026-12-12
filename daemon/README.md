@@ -190,7 +190,7 @@ Every sound has alternatives in `sounds/` (installed to `/usr/local/share/opiz13
 ```sh
 opiz13-chime list                  # each sound, its options, [the one playing now]
 sudo opiz13-chime demo boot        # every boot option, named as it plays; no NAME = all sounds
-sudo opiz13-chime play boot-ipl    # just one
+sudo opiz13-chime play boot tada   # just one (or: play tada, when only one sound has it)
 sudo opiz13-chime use boot ipl     # boot plays ipl from now on
 sudo opiz13-chime use boot builtin # back to the compiled-in one
 ```
