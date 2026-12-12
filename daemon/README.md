@@ -73,6 +73,7 @@ fan runs right now. Changes go straight to the driver, so you hear them at once.
 | `[` `]` / `{` `}` | point temperature ±1 °C / ±5 °C (stays between its neighbours) |
 | `,` `.` / `<` `>` | move the whole curve ±1 °C / ±5 °C, shape kept |
 | `c` | clone the other fan's curve onto this one, 5 °C later (then adjust with `,` `.` `<` `>`) |
+| `f` / `F` | PWM frequency up / down: 5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 100, 150, 200, 300, 500 Hz (saved with the curve) |
 | Tab, `1`, `2` | select fan |
 | `m` | mode: curve → manual → full speed → curve |
 | `s` | save to `/etc/opiz13/fan-curves.conf` |

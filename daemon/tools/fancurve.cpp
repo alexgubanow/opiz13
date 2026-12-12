@@ -51,6 +51,7 @@ struct Fan {
     Point pts[POINTS];
     int pwm = 0;      // current speed
     int mode = 2;     // 0 full, 1 manual, 2 curve
+    int hz = 0;       // PWM frequency; 0 = the driver has no pwmN_freq
 };
 
 std::optional<fs::path> find_hwmon() {
@@ -98,6 +99,7 @@ void load(const fs::path& hw, std::vector<Fan>& fans) {
         auto& fan = fans[f];
         fan.pwm = static_cast<int>(read_long(hw / pfile(f, "")).value_or(0));
         fan.mode = static_cast<int>(read_long(hw / pfile(f, "_enable")).value_or(2));
+        fan.hz = static_cast<int>(read_long(hw / pfile(f, "_freq")).value_or(0));
         for (int p = 0; p < POINTS; ++p) {
             fan.pts[p].temp = static_cast<int>(read_long(hw / point_file(f, p, "_temp")).value_or(0));
             fan.pts[p].pwm = static_cast<int>(read_long(hw / point_file(f, p, "_pwm")).value_or(0));
@@ -142,15 +144,17 @@ int to_pwm(int pct) { return std::clamp((pct * 255 + 50) / 100, 0, PWM_MAX); }
 
 // --- saved curves ------------------------------------------------------------
 
-// One line per fan: "fan1 44000:0 45000:90 50000:140 55000:200 60000:255"
+// One line per fan: "fan1 44000:0 45000:90 50000:140 55000:200 60000:255 hz=50"
+// (hz= optional: the PWM frequency)
 bool save(const std::vector<Fan>& fans, std::string& msg) {
     std::error_code ec;
     fs::create_directories(fs::path(CONF).parent_path(), ec);
     std::ofstream f(CONF);
-    f << "# opiz13-fancurve: fan curves, <millidegrees C>:<speed 0-255>\n";
+    f << "# opiz13-fancurve: fan curves, <millidegrees C>:<speed 0-255>, hz=<PWM frequency>\n";
     for (size_t i = 0; i < fans.size(); ++i) {
         f << "fan" << i + 1;
         for (const auto& p : fans[i].pts) f << ' ' << p.temp << ':' << p.pwm;
+        if (fans[i].hz) f << " hz=" << fans[i].hz;
         f << '\n';
     }
     msg = f ? std::string("saved to ") + CONF : std::string("can't write ") + CONF + " (sudo?)";
@@ -192,6 +196,8 @@ int apply_saved() {
             pts[n].pwm = std::clamp(std::stoi(tok.substr(colon + 1)), 0, PWM_MAX);
             ++n;
         }
+        int hz = 0;
+        if (in >> tok && tok.rfind("hz=", 0) == 0) hz = std::stoi(tok.substr(3));
         if (n != POINTS) {
             std::cerr << "opiz13-fancurve: " << name << ": need " << POINTS << " points\n";
             ++bad;
@@ -201,6 +207,10 @@ int apply_saved() {
             std::cerr << "opiz13-fancurve: " << name << ": driver refused the curve\n";
             ++bad;
             continue;
+        }
+        if (hz && !write_long(*hw / pfile(fi, "_freq"), hz)) {
+            std::cerr << "opiz13-fancurve: " << name << ": driver refused " << hz << " Hz\n";
+            ++bad;
         }
         write_long(*hw / pfile(fi, "_enable"), 2);
         std::cout << "opiz13-fancurve: " << name << " curve applied\n";
@@ -352,7 +362,11 @@ void draw(const Ui& ui) {
     // Title: fan tabs.
     out += " opiz13-fancurve   ";
     for (size_t i = 0; i < ui.fans.size(); ++i) {
-        std::snprintf(b, sizeof b, " fan%zu: %s ", i + 1, MODE_NAMES[std::clamp(ui.fans[i].mode, 0, 2)]);
+        if (ui.fans[i].hz)
+            std::snprintf(b, sizeof b, " fan%zu: %s %d Hz ", i + 1, MODE_NAMES[std::clamp(ui.fans[i].mode, 0, 2)],
+                          ui.fans[i].hz);
+        else
+            std::snprintf(b, sizeof b, " fan%zu: %s ", i + 1, MODE_NAMES[std::clamp(ui.fans[i].mode, 0, 2)]);
         out += static_cast<int>(i) == ui.fan ? std::string("\x1b[7m") + b + RESET : std::string(b);
         out += "  ";
     }
@@ -395,8 +409,8 @@ void draw(const Ui& ui) {
         ? std::string(" manual: up/down speed 1%  pgup/pgdn 10%")
         : std::string(" left/right point  up/down speed 1%  pgup/pgdn 10%  [ ] { } point 1/5C");
     std::string more = sel.mode == 1
-        ? std::string(" m mode  tab fan  s save  q quit")
-        : std::string(" , . < > curve 1/5C  c clone other fan +5C  m mode  tab fan  s save  q quit");
+        ? std::string(" f F freq  m mode  tab fan  s save  q quit")
+        : std::string(" , . < > curve 1/5C  c clone +5C  f F freq  m mode  tab fan  s save  q quit");
     const size_t w = static_cast<size_t>(cols - 1);
     keys.resize(std::min(keys.size(), w));
     more.resize(std::min(more.size(), w));
@@ -470,6 +484,26 @@ void clone_curve(Ui& ui) {
     char b[64];
     std::snprintf(b, sizeof b, "fan%zu curve +%d C", (ui.fan + 1) % ui.fans.size() + 1, dmc / 1000);
     ui.msg = b;
+}
+
+// Steps the selected fan's PWM frequency through common values.
+void step_freq(Ui& ui, int dir) {
+    static constexpr int STEPS[] = {5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 100, 150, 200, 300, 500};
+    Fan& f = ui.fans[ui.fan];
+    if (!f.hz) {
+        ui.msg = "driver has no pwm_freq (update opiz13-fan)";
+        return;
+    }
+    int next = f.hz;
+    if (dir > 0) {
+        for (int s : STEPS)
+            if (s > f.hz) { next = s; break; }
+    } else {
+        for (int s : STEPS)
+            if (s < f.hz) next = s;
+    }
+    if (next == f.hz) return;
+    if (!write_long(ui.hw / pfile(ui.fan, "_freq"), next)) ui.msg = "write refused";
 }
 
 void cycle_mode(Ui& ui) {
@@ -556,6 +590,8 @@ int main(int argc, char** argv) {
             case '<': shift_curve(ui, -5000); break;
             case '>': shift_curve(ui, +5000); break;
             case 'c': case 'C': clone_curve(ui); break;
+            case 'f': step_freq(ui, +1); break;
+            case 'F': step_freq(ui, -1); break;
             case 'm': case 'M': cycle_mode(ui); break;
             case 's': case 'S': load(ui.hw, ui.fans); save(ui.fans, ui.msg); break;
             }

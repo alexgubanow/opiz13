@@ -32,6 +32,8 @@
  *   temp1_input, temp1_label     the source temperature
  *   pwmN                         current duty 0-255 (writable in manual mode)
  *   pwmN_enable                  0 full speed, 1 manual, 2 curve (default)
+ *   pwmN_freq                    PWM frequency in Hz, 5-500, live (default from
+ *                                opiz13,pwm-period-us)
  *   pwmN_auto_pointM_temp/_pwm   the curve, M = 1..5, editable live
  *
  * What a reader can follow here, top to bottom:
@@ -64,6 +66,8 @@
 #define DEFAULT_PERIOD_US	20000	/* 50 Hz */
 #define DEFAULT_HYST_MC		3000	/* 3 C */
 #define MIN_PHASE_NS		200000	/* shortest on or off phase: 200 us */
+#define FREQ_MIN		5	/* pwmN_freq limits, Hz: periods of 200 ms to 2 ms */
+#define FREQ_MAX		500
 #define KICK_TIME		HZ	/* full speed for 1 s when starting */
 #define UPDATE_INTERVAL		HZ
 
@@ -89,6 +93,7 @@ struct fan_channel {
 	spinlock_t pwm_lock;
 	bool level;
 	ktime_t on_time, off_time;
+	u64 period_ns;			/* PWM period; changed under parent->lock */
 
 	/* Control. Under parent->lock. */
 	u8 duty;			/* applied now */
@@ -136,7 +141,7 @@ static enum hrtimer_restart fan_pwm_timer(struct hrtimer *t)
  */
 static void fan_set_duty(struct fan_channel *ch, u8 duty)
 {
-	u64 period = ch->parent->period_ns;
+	u64 period = ch->period_ns;
 	u64 on = div_u64(period * duty, PWM_MAX);
 
 	if (duty && on < MIN_PHASE_NS)
@@ -304,6 +309,10 @@ static int fan_read(struct device *dev, enum hwmon_sensor_types type, u32 attr,
 		*val = fan->ch[channel].mode;
 		return 0;
 	}
+	if (type == hwmon_pwm && attr == hwmon_pwm_freq) {
+		*val = div64_u64(NSEC_PER_SEC, fan->ch[channel].period_ns);
+		return 0;
+	}
 	return -EOPNOTSUPP;
 }
 
@@ -342,6 +351,13 @@ static int fan_write(struct device *dev, enum hwmon_sensor_types type, u32 attr,
 		fan_update(ch);
 		return 0;
 	}
+	if (attr == hwmon_pwm_freq) {
+		if (val < FREQ_MIN || val > FREQ_MAX)
+			return -EINVAL;
+		ch->period_ns = div64_u64(NSEC_PER_SEC, val);
+		fan_set_duty(ch, ch->duty);	/* restart at the new period */
+		return 0;
+	}
 	return -EOPNOTSUPP;
 }
 
@@ -354,8 +370,8 @@ static const struct hwmon_ops fan_hwmon_ops = {
 
 static const struct hwmon_channel_info * const fan_hwmon_info[] = {
 	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL),
-	HWMON_CHANNEL_INFO(pwm, HWMON_PWM_INPUT | HWMON_PWM_ENABLE,
-			   HWMON_PWM_INPUT | HWMON_PWM_ENABLE),
+	HWMON_CHANNEL_INFO(pwm, HWMON_PWM_INPUT | HWMON_PWM_ENABLE | HWMON_PWM_FREQ,
+			   HWMON_PWM_INPUT | HWMON_PWM_ENABLE | HWMON_PWM_FREQ),
 	NULL
 };
 
@@ -555,6 +571,7 @@ static int opiz13_fan_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, -EINVAL, "fan %u defined twice\n", idx);
 		}
 		ch->parent = fan;
+		ch->period_ns = fan->period_ns;
 		ch->mode = MODE_CURVE;
 		ch->t_eval = INT_MIN / 2;
 
