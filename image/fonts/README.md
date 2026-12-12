@@ -47,7 +47,8 @@ On our own image the kernel has the 6×8 font built in (`FONT_6x8`, set by
 first frame:
 
 ```sh
-sudo sed -i 's/^extraargs=.*/& fbcon=font:6x8/; t; $a extraargs=fbcon=font:6x8' /boot/armbianEnv.txt
+sudo nano /boot/armbianEnv.txt    # add fbcon=font:6x8 to extraargs=, or add the line
+                                   # extraargs=fbcon=font:6x8 if there is none
 ```
 
 ASCII maps straight through; the fonts carry no Unicode table, so other characters
