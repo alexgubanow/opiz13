@@ -160,6 +160,43 @@ void Shift595::set_bit(int q, bool on) {
     write(on ? (state_ | bit) : (state_ & ~bit));
 }
 
+// --- Button -------------------------------------------------------------------------
+
+Button::Button() {
+    gpio_v2_line_request req{};
+    req.offsets[0] = BUTTON;
+    req.num_lines = 1;
+    // R13 is the pull-down: no internal bias. Only presses (rising edges), with
+    // 20 ms debounce (gpiolib does it in software where the pin controller cannot).
+    req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_BIAS_DISABLED |
+                       GPIO_V2_LINE_FLAG_EDGE_RISING;
+    req.config.num_attrs = 1;
+    req.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_DEBOUNCE;
+    req.config.attrs[0].attr.debounce_period_us = 20000;
+    req.config.attrs[0].mask = 1;
+    std::strncpy(req.consumer, "opiz13d-button", sizeof req.consumer - 1);
+
+    const int chip = ::open(main_gpiochip().c_str(), O_RDWR | O_CLOEXEC);
+    if (chip < 0) fail("open gpiochip");
+    const int r = ::ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &req);
+    ::close(chip);
+    if (r < 0) fail("request the button line (PH8)");
+    fd_ = req.fd;
+}
+
+Button::~Button() {
+    if (fd_ >= 0) ::close(fd_);
+}
+
+bool Button::pressed() {
+    gpio_v2_line_event ev[16];
+    const ssize_t n = ::read(fd_, ev, sizeof ev);
+    if (n <= 0) return false;
+    for (size_t i = 0; i < static_cast<size_t>(n) / sizeof ev[0]; ++i)
+        if (ev[i].id == GPIO_V2_LINE_EVENT_RISING_EDGE) return true;
+    return false;
+}
+
 // --- I2C -------------------------------------------------------------------------
 
 I2cBus::I2cBus() {

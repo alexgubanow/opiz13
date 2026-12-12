@@ -41,15 +41,36 @@ sudo opiz13d                         # Ctrl-C to stop
 sudo opiz13d --page 1                # stay on ENV
 ```
 
-Options: `--page 1|2|3`, `--interval SECONDS`, `--font PATH`, `--no-sensors`.
+Options: `--page 1|2|3`, `--interval SECONDS`, `--font PATH`, `--no-sensors`,
+`--console [--exec PROGRAM ARGS...]` (the login screen, below).
 
 `sudo make install` puts opiz13d and opiz13-fancurve in /usr/local/bin, the font in
 /usr/local/share/opiz13 and the systemd units in /usr/local/lib/systemd/system;
-`sudo make uninstall` takes them out again. Start at boot:
+`sudo make uninstall` takes them out again.
+
+There are two ways to run it at boot; pick one, since only one program can drive
+the display.
+
+**Always on** (the console never shows on the OLED):
 
 ```sh
 sudo systemctl enable --now opiz13d
 ```
+
+**As the login screen** on tty1: the dashboard shows until any key (Ctrl-C too) or
+the face-board button, then the normal login prompt. After logout, or a minute at
+the prompt with nothing typed, the dashboard comes back. If the dashboard can't
+start, the login prompt comes up straight away.
+
+```sh
+sudo systemctl disable --now opiz13d          # if it was on
+sudo install -D -m 644 opiz13-console.conf /etc/systemd/system/getty@tty1.service.d/opiz13-console.conf
+sudo systemctl daemon-reload
+sudo systemctl restart getty@tty1
+```
+
+To go back to the plain login prompt, delete that file, then `daemon-reload` and
+restart `getty@tty1` again.
 
 opiz13d and `opiz13-bench` share the 595, I2C3 and the GPIO lines: stop the
 service before running bench tests.

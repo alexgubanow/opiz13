@@ -19,6 +19,7 @@ namespace opiz13 {
 // H616 main pin controller line numbers (bank * 32 + pin).
 constexpr unsigned LED_GATE = 70;    // PC6, header 11: 595 MR#
 constexpr unsigned LATCH_595 = 79;   // PC15, header 16: 595 STCP
+constexpr unsigned BUTTON = 232;     // PH8, header 21: push button to 3.3 V, R13 10k to GND
 
 // 595 outputs.
 constexpr int Q_E18_PWR = 1;
@@ -56,6 +57,22 @@ private:
     OutputLines gpio_;
     int spi_ = -1;
     uint8_t state_;
+};
+
+// The face-board push button. Pressed pulls PH8 to the Pi's 3.3 V (always on, so it
+// works with the rail off); R13 holds it low otherwise. A press is a rising edge.
+class Button {
+public:
+    Button();
+    Button(const Button&) = delete;
+    Button& operator=(const Button&) = delete;
+    ~Button();
+
+    int fd() const { return fd_; }   // readable when edges are waiting
+    bool pressed();                  // reads the waiting edges; true if any was a press
+
+private:
+    int fd_ = -1;
 };
 
 class I2cBus {
