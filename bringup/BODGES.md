@@ -170,14 +170,23 @@ destroys Ebyte's firmware for good; the lock means it can't be backed up.
 
 On a box running the board overlay (our drivers, as for boards 2–4 on the same Orange
 Pi), no overlay change is needed: `opiz13-ccflash` powers the E18 through the 595
-driver, frees header 15 and 18 from the OLED driver while it works, and tells you when
-to plug and unplug the wires. On a box with the bench overlay, the wires may simply be
-fitted before power-on (bring-up, `README.md`).
+driver and frees the OLED's DC and reset lines from the OLED driver while it works.
+The Pi header sits under the face board, so the wires go to points on the face board
+on the same nets:
 
-1. Power off. Solder three temporary wires to the E18 and leave their other ends loose
-   (Dupont plugs): pin 3 (P2.2, DC) for header 15, pin 4 (P2.1, DD) for header 21, pin 24
-   (RESET) for header 18. Don't plug them in yet: from boot the OLED drives header 15 and
-   18, which would feed the unpowered E18.
+| E18 | Signal | Solder to | Net (header pin) |
+| --- | --- | --- | --- |
+| pin 3 (P2.2) | DC, debug clock | OLED connector pin 6 | OLED_DC (15, PC8) |
+| pin 4 (P2.1) | DD, debug data | CN7 pin 2 (MISO) | SPI1_MISO (21, PH8; bodge 3 puts the button here) |
+| pin 24, via R19 pad 1 | RESET | OLED connector pin 5 | OLED_RST (18, PC14) |
+
+R19 is the RESET pull-up: pad 1 is E18_RST (it beeps to E18 pin 24), pad 2 is 3V3_E18.
+The wire goes on pad 1; on pad 2 the OLED's reset line would feed the E18's supply.
+
+These nets are live from boot: the OLED drives DC and reset into the still-unpowered
+E18 through the wires (LED5 glows), so keep the wires on only as long as needed.
+
+1. Power off. Solder the three wires as in the table.
 2. Get Koenkk's `CC2530_DEFAULT_20211115.zip` (github.com/Koenkk/Z-Stack-firmware,
    `coordinator/Z-Stack_Home_1.2/bin/default`; the plain CC2530 build, not
    CC2591/CC2592) and unzip it. Use the `.hex`: the zip's `.bin` is not a flat flash image.
@@ -185,19 +194,21 @@ fitted before power-on (bring-up, `README.md`).
    the E18's P1.4/P1.5, forces UART over SPI, and sets the E18 LEDs at every reset:
    LED6 RUN = radio up (synthesizer lock), LED7 NWK = frames on air. It must report three
    UART sites and the LED stub. The `znp-e18.bin` from an earlier board works as well.
-4. If the dashboard runs as the login screen, stop it, since it holds header 21 for the
-   button: `sudo systemctl stop getty@tty1`.
-5. `sudo opiz13-ccflash write znp-e18.bin`. It switches the E18 on, unbinds the OLED and
-   pulls the three lines low, then asks you to plug the wires onto header 15, 21 and 18.
-   It checks for chip ID 0xA5, erases, programs and verifies (about 100 s), then asks you
-   to unplug them before it switches the E18 off and binds the OLED again.
-6. Check, with the wires still soldered but unplugged: `sudo opiz13-bench e18 ping` sends
-   0xEF to leave TI's serial bootloader, then shows
-   `Z-Stack: ... version 2.6.3, build 20211115`, and LED6 RUN lights once Z-Stack is up.
-   If it stays silent, `sudo opiz13-ccflash uarttest` drives the UART by hand through the
-   debug port to split wiring from firmware; it asks for the wires the same way.
-7. Desolder the three wires. With the board overlay none of them may stay: header 18 is
-   the OLED's reset line. Start the login screen again: `sudo systemctl start getty@tty1`.
+4. Boot. If the dashboard runs as the login screen, stop it, since it holds the MISO
+   line for the button: `sudo systemctl stop getty@tty1`.
+5. `sudo opiz13-ccflash write znp-e18.bin`, straight after boot. It switches the E18 on,
+   unbinds the OLED and pulls the three lines low; press Enter at its prompt (the wires
+   are on already). It checks for chip ID 0xA5, erases, programs and verifies (about
+   100 s), then switches the E18 off and binds the OLED again.
+6. Check, wires still on: `sudo opiz13-bench e18 ping` sends 0xEF to leave TI's serial
+   bootloader, then shows `Z-Stack: ... version 2.6.3, build 20211115`, and LED6 RUN
+   lights once Z-Stack is up.
+   - It reads back exactly what it sent (`ef`, then `fe 00 21 01 20 ...`): UART5 TX is
+     joined to RX. Usually the step 4 cut at U4 pin 2 is missing.
+   - Silent: `sudo opiz13-ccflash uarttest` drives the UART by hand through the debug
+     port to split wiring from firmware (needs the wires).
+7. Power off and remove the three wires; none may stay, since the OLED uses those nets.
+   Start the login screen again: `sudo systemctl start getty@tty1`.
 
 ## Final inspection
 

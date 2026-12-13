@@ -119,13 +119,14 @@ passes TX straight through.
 
 The CC2530 has no ROM bootloader, so new firmware goes in through its debug pins.
 `opiz13-ccflash` bit-bangs the debug protocol (TI SWRA410) from the Orange Pi. Three
-temporary wires:
+temporary wires, to the header pin or, with the face board on (the header sits under it),
+to a face-board point on the same net:
 
-| E18 pin | CC2530 | Header | Line it borrows |
-| --- | --- | --- | --- |
-| 3 | P2.2, DC (debug clock) | 15 | PC8, OLED DC |
-| 4 | P2.1, DD (debug data) | 21 | PH8, button (10k pull-down) |
-| 24 | RESET_N | 18 | PC14, OLED reset |
+| E18 pin | CC2530 | Header | Line it borrows | Face-board point |
+| --- | --- | --- | --- | --- |
+| 3 | P2.2, DC (debug clock) | 15 | PC8, OLED DC | OLED connector pin 6 |
+| 4 | P2.1, DD (debug data) | 21 | PH8, button (10k pull-down) | CN7 pin 2 (MISO) |
+| 24 | RESET_N | 18 | PC14, OLED reset | R19 pad 1 (E18 side) to OLED connector pin 5 |
 
 ```sh
 sudo ./opiz13-ccflash id                  # chip ID 0xA5 = CC2530, debug lock, IEEE address
@@ -138,13 +139,13 @@ It works with either overlay set:
 
 - **Board overlay** (`kernel/dts/opiz13.dts`, our drivers loaded, no overlay change):
   it powers the E18 through the 595 driver's `E18_PWRON` line, which also holds the 3V3
-  rail, then unbinds the OLED driver to free header 15 and 18, and pulls the three
-  lines low. Only then does it ask you to plug the wires onto the header, and at the
-  end to unplug them, before the E18 goes off and the OLED is bound again. The OLED
-  drives those lines from boot, so plugged-in wires would feed the unpowered E18:
-  solder the wires to the E18 with their header ends loose (Dupont plugs), and plug
-  them only when asked. Stop the dashboard login screen first if it runs
-  (`sudo systemctl stop getty@tty1`): it holds header 21 for the button.
+  rail, then unbinds the OLED driver to free the DC and reset lines, and pulls the
+  three lines low before the wires are used. It pauses there, and again before
+  switching the E18 off, for wires on plugs. Wires soldered to the face-board points
+  are live from boot: the OLED drives DC and reset into the unpowered E18 through
+  them (LED5 glows), so flash straight after boot and remove them after the check.
+  Stop the dashboard login screen first if it runs (`sudo systemctl stop getty@tty1`):
+  it holds the MISO line for the button.
 - **Bench overlay** (`opiz13-bench-spi1.dts`): it drives the rail and the 595 itself,
   switches both off at the end and releases the three lines as inputs. The wires may be
   fitted before power-on; `opiz13-bench e18 ...` drives PC14 low while the E18 is off

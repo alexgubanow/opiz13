@@ -20,9 +20,10 @@
 //
 // Run as root. Works with either overlay set:
 //   - board overlay (opiz13.dts, our drivers): the E18 is powered through the
-//     595 driver's E18_PWRON line, the OLED driver is unbound while the
-//     wires are on, and the tool asks for the wires to be plugged onto the
-//     header after power-up and unplugged before power-down (boardmode.hpp).
+//     595 driver's E18_PWRON line and the OLED driver is unbound while the
+//     wires are on. The wires go to face-board points on the same nets (OLED
+//     pin 6, CN7 MISO, R19 pad 1 to OLED pin 5: BODGES.md step 8); the tool
+//     pauses after power-up and before power-down for wires on plugs.
 //   - bench overlay (opiz13-bench-spi1.dts): the tool drives the 595 itself.
 // Ends with the E18 off and the three debug lines released, so nothing holds
 // the module in reset afterwards.
@@ -543,10 +544,10 @@ void write_chunk(CcDebug& cc, uint32_t addr, const uint8_t* data) {
 // Power before bus: everything low, rail on, E18 on with RESET_N held low.
 //
 // Board mode (board overlay loaded, boardmode.hpp): the E18 goes on first, which
-// takes the 3V3 rail with it; then the OLED driver lets go of header 15 and 18;
-// then the three lines go low, and only then are the wires plugged onto the
-// header. The OLED drives those lines from boot, so with the wires already on
-// they would feed the unpowered E18. Clean-up runs the same order backwards.
+// takes the 3V3 rail with it; then the OLED driver lets go of the DC and reset
+// lines; then the three lines go low. Wires on plugs go on only then: the OLED
+// drives those lines from boot and would feed the unpowered E18 through them.
+// Clean-up runs the same order backwards.
 class Board {
 public:
     Board() {
@@ -559,8 +560,9 @@ public:
             io_->direction(PIN_DD, false);
             std::this_thread::sleep_for(50ms);
             if (!boardmode::wait_enter(
-                    "Board overlay: E18 on, OLED unbound, header 15, 18 and 21 low.\n"
-                    "Plug the DC, DD and RESET wires onto header 15, 21 and 18, then press Enter: "))
+                    "Board overlay: E18 on, OLED unbound, DC, DD and RESET lines low.\n"
+                    "Connect the wires now if they aren't on yet (DC: OLED pin 6, DD: CN7 MISO,\n"
+                    "RESET: R19 pad 1 to OLED pin 5; BODGES.md step 8), then press Enter: "))
                 std::cerr << "(no terminal: going on as if the wires are on)\n";
             return;
         }
@@ -578,7 +580,7 @@ public:
             io_->set(PIN_DC, false);
             io_->direction(PIN_DD, false);
             if (board_) {
-                boardmode::wait_enter("Unplug the three wires from the header, then press Enter: ");
+                boardmode::wait_enter("Unplug the wires now if they are on plugs, then press Enter: ");
                 io_.reset();         // lines released
                 e18_->set(false);    // E18 off; the 595 driver lets the rail go later
                 e18_.reset();
