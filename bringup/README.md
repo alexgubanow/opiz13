@@ -134,9 +134,25 @@ sudo ./opiz13-ccflash write image.hex     # chip erase, program, verify
 sudo ./opiz13-ccflash write ebyte.bin     # restore the backup
 ```
 
-It powers the rail and the E18 itself and switches both off at the end, then releases
-the three lines as inputs. `opiz13-bench e18 ...` now also drives PC14 low while the E18
-is off and high once it's on, so the reset wire can stay fitted.
+It works with either overlay set:
+
+- **Board overlay** (`kernel/dts/opiz13.dts`, our drivers loaded, no overlay change):
+  it powers the E18 through the 595 driver's `E18_PWRON` line, which also holds the 3V3
+  rail, then unbinds the OLED driver to free header 15 and 18, and pulls the three
+  lines low. Only then does it ask you to plug the wires onto the header, and at the
+  end to unplug them, before the E18 goes off and the OLED is bound again. The OLED
+  drives those lines from boot, so plugged-in wires would feed the unpowered E18:
+  solder the wires to the E18 with their header ends loose (Dupont plugs), and plug
+  them only when asked. Stop the dashboard login screen first if it runs
+  (`sudo systemctl stop getty@tty1`): it holds header 21 for the button.
+- **Bench overlay** (`opiz13-bench-spi1.dts`): it drives the rail and the 595 itself,
+  switches both off at the end and releases the three lines as inputs. The wires may be
+  fitted before power-on; `opiz13-bench e18 ...` drives PC14 low while the E18 is off
+  and high once it's on, so the reset wire can stay fitted.
+
+`opiz13-bench e18`, `e18 ping`, `e18 scan` and `e18 check` power the E18 the same
+way: through `E18_PWRON` with the board overlay, through the 595 by hand with the
+bench overlay.
 
 Standard CC2530 Z-Stack ZNP images use UART0 on P0.2 (RX) / P0.3 (TX), module pins
 21 / 20. The face board wires the E18's P1.4 / P1.5 (pins 11 / 10), where Ebyte's

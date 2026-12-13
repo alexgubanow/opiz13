@@ -168,25 +168,36 @@ turns the E18 into a Zigbee coordinator the Pi drives over UART5 (TI MT protocol
 CC2530 has no ROM bootloader, so the first flash goes through its debug pins. Erasing
 destroys Ebyte's firmware for good; the lock means it can't be backed up.
 
-1. Fit three temporary wires: E18 pin 3 (P2.2, DC) to header 15, E18 pin 4 (P2.1, DD)
-   to header 21, E18 pin 24 (RESET) to header 18. The reset wire can stay.
+On a box running the board overlay (our drivers, as for boards 2–4 on the same Orange
+Pi), no overlay change is needed: `opiz13-ccflash` powers the E18 through the 595
+driver, frees header 15 and 18 from the OLED driver while it works, and tells you when
+to plug and unplug the wires. On a box with the bench overlay, the wires may simply be
+fitted before power-on (bring-up, `README.md`).
+
+1. Power off. Solder three temporary wires to the E18 and leave their other ends loose
+   (Dupont plugs): pin 3 (P2.2, DC) for header 15, pin 4 (P2.1, DD) for header 21, pin 24
+   (RESET) for header 18. Don't plug them in yet: from boot the OLED drives header 15 and
+   18, which would feed the unpowered E18.
 2. Get Koenkk's `CC2530_DEFAULT_20211115.zip` (github.com/Koenkk/Z-Stack-firmware,
    `coordinator/Z-Stack_Home_1.2/bin/default`; the plain CC2530 build, not
    CC2591/CC2592) and unzip it. Use the `.hex`: the zip's `.bin` is not a flat flash image.
 3. `opiz13-ccflash patch-e18 CC2530ZNP-Prod.hex znp-e18.bin` moves the UART to
    the E18's P1.4/P1.5, forces UART over SPI, and sets the E18 LEDs at every reset:
    LED6 RUN = radio up (synthesizer lock), LED7 NWK = frames on air. It must report three
-   UART sites and the LED stub.
-4. `sudo opiz13-ccflash id` must show chip ID 0xA5, then
-   `sudo opiz13-ccflash write znp-e18.bin` erases, programs and verifies
-   (about 100 s).
-5. Remove the DC and DD wires (`opiz13-ccflash radioleds`, which tries other LED
-   signals live, needs them back).
-
-Check: `sudo opiz13-bench e18 ping` sends 0xEF to leave TI's serial bootloader,
-then shows `Z-Stack: ... version 2.6.3, build 20211115`, and LED6 RUN lights once Z-Stack
-is up. If it stays silent,
-`opiz13-ccflash uarttest` drives the UART by hand to split wiring from firmware.
+   UART sites and the LED stub. The `znp-e18.bin` from an earlier board works as well.
+4. If the dashboard runs as the login screen, stop it, since it holds header 21 for the
+   button: `sudo systemctl stop getty@tty1`.
+5. `sudo opiz13-ccflash write znp-e18.bin`. It switches the E18 on, unbinds the OLED and
+   pulls the three lines low, then asks you to plug the wires onto header 15, 21 and 18.
+   It checks for chip ID 0xA5, erases, programs and verifies (about 100 s), then asks you
+   to unplug them before it switches the E18 off and binds the OLED again.
+6. Check, with the wires still soldered but unplugged: `sudo opiz13-bench e18 ping` sends
+   0xEF to leave TI's serial bootloader, then shows
+   `Z-Stack: ... version 2.6.3, build 20211115`, and LED6 RUN lights once Z-Stack is up.
+   If it stays silent, `sudo opiz13-ccflash uarttest` drives the UART by hand through the
+   debug port to split wiring from firmware; it asks for the wires the same way.
+7. Desolder the three wires. With the board overlay none of them may stay: header 18 is
+   the OLED's reset line. Start the login screen again: `sudo systemctl start getty@tty1`.
 
 ## Final inspection
 

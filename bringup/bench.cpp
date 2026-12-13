@@ -42,6 +42,8 @@
 #include <utility>
 #include <vector>
 
+#include "boardmode.hpp"
+
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 
@@ -435,6 +437,8 @@ private:
 // (both on 5 V) first, then the OLED (on 3V3), then the rail itself.
 void shutdown_all(const Options& o) {
     if (o.keep) return;
+    // Board overlay: our drivers own all of these and switch them off themselves.
+    if (boardmode::find_line("E18_PWRON")) return;
     const std::map<unsigned, bool> all_off = {
         {RAIL_3V3, false}, {LED_GATE, false}, {LATCH_595, false}, {OLED_DC, false},
         {OLED_RST, false}, {FAN1, false}, {FAN2, false}, {BUZZ1, false}, {BUZZ2, false}};
@@ -812,24 +816,54 @@ void cmd_fan(int which, bool on, int seconds) {
     nap(std::chrono::seconds(seconds));
 }
 
+// E18 power either way (boardmode.hpp): through the 595 driver's E18_PWRON line
+// with the board overlay, or by shifting the 595 here with the bench overlay.
+// In bench mode header 18 doubles as E18 RESET while the flashing wire is on, so
+// it goes low before the module goes off and high only after it is on.
+class E18Power {
+public:
+    E18Power(const Options& o, bool initial) {
+        if (const auto l = boardmode::find_line("E18_PWRON")) {
+            line_.emplace(*l, initial, "opiz13-bench");
+            return;
+        }
+        spi_.emplace(PANEL_CS, o.speed);
+        g_.emplace(Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}, {OLED_RST, false}}));
+        state_ = load_595();
+    }
+
+    void set(bool on) {
+        if (line_) {
+            line_->set(on);
+            return;
+        }
+        if (!on) g_->set(OLED_RST, false);   // never high into an unpowered module
+        state_ = on ? static_cast<uint8_t>(state_ | (1u << Q_E18_PWR))
+                    : static_cast<uint8_t>(state_ & ~(1u << Q_E18_PWR));
+        write_595(*g_, *spi_, state_);
+        if (on) g_->set(OLED_RST, true);
+    }
+
+private:
+    std::optional<boardmode::OutputLine> line_;
+    std::optional<Spi> spi_;
+    std::optional<Lines> g_;
+    uint8_t state_ = 0;
+};
+
 void cmd_e18(const Options& o, const std::string& action) {
-    Spi spi(PANEL_CS, o.speed);
-    auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}, {OLED_RST, false}});
-    uint8_t state = load_595();
+    E18Power power(o, action == "on");
     if (action == "off" || action == "cycle") {
-        state &= static_cast<uint8_t>(~(1u << Q_E18_PWR));
-        g.set(OLED_RST, false);   // E18 RESET (temporary flashing wire): never high into an unpowered module
-        write_595(g, spi, state);
+        power.set(false);
         std::cout << "E18 power off.\n";
         if (action == "cycle") nap(1s);
     }
     if (action == "on" || action == "cycle") {
-        state |= static_cast<uint8_t>(1u << Q_E18_PWR);
-        write_595(g, spi, state);
-        g.set(OLED_RST, true);
+        power.set(true);
         std::cout << "E18 power on. Talk to it on UART5 now (e.g. picocom -b 115200).\n";
     }
     wait_enter("Enter to finish (this powers it off again)... ");
+    power.set(false);
 }
 
 // --- E18 (CC2530) over UART5 ---------------------------------------------------
@@ -921,18 +955,15 @@ std::optional<std::vector<uint8_t>> mt_find(const std::vector<uint8_t>& rx, uint
 
 void cmd_e18_ping(const Options& o) {
     const auto path = uart5_path();
-    Spi spi(PANEL_CS, o.speed);
-    auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}, {OLED_RST, false}});
+    E18Power power(o, false);
     Tty tty(path);
     tty.baud(B115200);
 
     // Power-cycle the module and record what it says while booting.
-    uint8_t state = load_595();
-    write_595(g, spi, static_cast<uint8_t>(state & ~(1u << Q_E18_PWR)));
+    power.set(false);
     nap(500ms);
     tty.baud(B115200);
-    write_595(g, spi, static_cast<uint8_t>(state | (1u << Q_E18_PWR)));
-    g.set(OLED_RST, true);
+    power.set(true);
     std::cout << "E18 powered on, " << path << " at 115200 8N1. Boot output (2 s):\n  "
               << hexdump(tty.collect(2000ms)) << "\n";
 
@@ -981,15 +1012,12 @@ void cmd_e18_ping(const Options& o) {
 // With a patch-e18 image the E18 LEDs follow: RUN = radio up, NWK = frames on air.
 void cmd_e18_scan(const Options& o) {
     const auto path = uart5_path();
-    Spi spi(PANEL_CS, o.speed);
-    auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}, {OLED_RST, false}});
+    E18Power power(o, false);
     Tty tty(path);
     tty.baud(B115200);
-    uint8_t state = load_595();
-    write_595(g, spi, static_cast<uint8_t>(state & ~(1u << Q_E18_PWR)));
+    power.set(false);
     nap(500ms);
-    write_595(g, spi, static_cast<uint8_t>(state | (1u << Q_E18_PWR)));
-    g.set(OLED_RST, true);
+    power.set(true);
     tty.collect(300ms);
     tty.send({0xEF});   // leave TI's serial bootloader (it answers 0x00)
     // Z-Stack announces itself with SYS_RESET_IND (41 80) a few seconds later.
@@ -1041,15 +1069,13 @@ void cmd_e18_scan(const Options& o) {
 // 3V3_E18 ~0 V). On: the module boots and answers, proving TX gets through.
 void cmd_e18_check(const Options& o) {
     const auto path = uart5_path();
-    Spi spi(PANEL_CS, o.speed);
-    auto g = Lines::outputs({{RAIL_3V3, true}, {LED_GATE, false}, {LATCH_595, false}, {OLED_RST, false}});
+    E18Power power(o, false);
     Tty tty(path);
     tty.baud(B115200);
     const std::vector<uint8_t> at = {'A', 'T', '\r', '\n'};
-    uint8_t state = load_595();
 
     // 1. E18 switched off, UART5 active.
-    write_595(g, spi, static_cast<uint8_t>(state & ~(1u << Q_E18_PWR)));
+    power.set(false);
     std::cout << "Step 1: 3V3 rail on, E18 switched off, UART5 TX idling high.\n";
     nap(2000ms);
     tty.collect(200ms);   // drop anything left over
@@ -1060,8 +1086,7 @@ void cmd_e18_check(const Options& o) {
                "  Enter when done... ");
 
     // 2. E18 switched on.
-    write_595(g, spi, static_cast<uint8_t>(state | (1u << Q_E18_PWR)));
-    g.set(OLED_RST, true);
+    power.set(true);
     const auto boot = tty.collect(2000ms);
     std::cout << "Step 2: E18 switched on. Boot output: " << hexdump(boot) << "\n";
     tty.send(at);

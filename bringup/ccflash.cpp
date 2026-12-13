@@ -18,9 +18,14 @@
 //     clock 8 bits and look again until DD is low, then read the reply
 // Flash is written through DMA: debug burst -> SRAM (ch0), SRAM -> FWDATA (ch1).
 //
-// Run as root. The opiz13-bench SPI overlay must be loaded (the 595 sits on
-// SPI1 CS0). Ends with the E18 and the 3V3 rail off, and the three debug
-// lines back to inputs so nothing holds the module in reset afterwards.
+// Run as root. Works with either overlay set:
+//   - board overlay (opiz13.dts, our drivers): the E18 is powered through the
+//     595 driver's E18_PWRON line, the OLED driver is unbound while the
+//     wires are on, and the tool asks for the wires to be plugged onto the
+//     header after power-up and unplugged before power-down (boardmode.hpp).
+//   - bench overlay (opiz13-bench-spi1.dts): the tool drives the 595 itself.
+// Ends with the E18 off and the three debug lines released, so nothing holds
+// the module in reset afterwards.
 
 #include <linux/gpio.h>
 #include <linux/spi/spidev.h>
@@ -41,6 +46,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -48,6 +54,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "boardmode.hpp"
 
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
@@ -148,7 +156,9 @@ public:
         if (chip < 0) die("open gpiochip");
         int r = ::ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &req);
         ::close(chip);
-        if (r < 0) die("request lines (busy? opiz13-bench or the overlay may own them)");
+        if (r < 0)
+            die("request lines (busy? opiz13-bench, or the dashboard's button on header 21:\n"
+                "  stop getty@tty1 or opiz13d first)");
         fd_ = req.fd;
     }
     Lines(const Lines&) = delete;
@@ -531,36 +541,68 @@ void write_chunk(CcDebug& cc, uint32_t addr, const uint8_t* data) {
 // --- board power -------------------------------------------------------------------
 
 // Power before bus: everything low, rail on, E18 on with RESET_N held low.
+//
+// Board mode (board overlay loaded, boardmode.hpp): the E18 goes on first, which
+// takes the 3V3 rail with it; then the OLED driver lets go of header 15 and 18;
+// then the three lines go low, and only then are the wires plugged onto the
+// header. The OLED drives those lines from boot, so with the wires already on
+// they would feed the unpowered E18. Clean-up runs the same order backwards.
 class Board {
 public:
-    Board()
-        : io_({{RAIL_3V3, false}, {LED_GATE, false}, {LATCH_595, false},
-               {PIN_DC, false}, {PIN_RST, false}, {PIN_DD, false}}) {
-        io_.direction(PIN_DD, false);
-        io_.set(RAIL_3V3, true);
+    Board() {
+        if (const auto line = boardmode::find_line("E18_PWRON")) {
+            board_ = true;
+            e18_.emplace(*line, true, "opiz13-ccflash");
+            std::this_thread::sleep_for(100ms);
+            oled_.emplace("opiz13-oled");
+            io_.emplace(std::map<unsigned, bool>{{PIN_DC, false}, {PIN_RST, false}, {PIN_DD, false}});
+            io_->direction(PIN_DD, false);
+            std::this_thread::sleep_for(50ms);
+            if (!boardmode::wait_enter(
+                    "Board overlay: E18 on, OLED unbound, header 15, 18 and 21 low.\n"
+                    "Plug the DC, DD and RESET wires onto header 15, 21 and 18, then press Enter: "))
+                std::cerr << "(no terminal: going on as if the wires are on)\n";
+            return;
+        }
+        io_.emplace(std::map<unsigned, bool>{{RAIL_3V3, false}, {LED_GATE, false}, {LATCH_595, false},
+                                             {PIN_DC, false}, {PIN_RST, false}, {PIN_DD, false}});
+        io_->direction(PIN_DD, false);
+        io_->set(RAIL_3V3, true);
         std::this_thread::sleep_for(50ms);
-        write_595(io_, static_cast<uint8_t>(load_595() | (1u << Q_E18_PWR)));
+        write_595(*io_, static_cast<uint8_t>(load_595() | (1u << Q_E18_PWR)));
         std::this_thread::sleep_for(50ms);
     }
     ~Board() {
         try {
-            io_.set(PIN_RST, false);
-            io_.set(PIN_DC, false);
-            io_.direction(PIN_DD, false);
-            write_595(io_, 0);
-            io_.set(RAIL_3V3, false);
+            io_->set(PIN_RST, false);
+            io_->set(PIN_DC, false);
+            io_->direction(PIN_DD, false);
+            if (board_) {
+                boardmode::wait_enter("Unplug the three wires from the header, then press Enter: ");
+                io_.reset();         // lines released
+                e18_->set(false);    // E18 off; the 595 driver lets the rail go later
+                e18_.reset();
+                oled_.reset();       // OLED bound again: it takes its lines and the rail
+                std::cerr << "clean-up: lines released, E18 off, OLED bound again.\n";
+                return;
+            }
+            write_595(*io_, 0);
+            io_->set(RAIL_3V3, false);
             // Debug lines back to inputs: nothing may hold the E18 (or OLED) afterwards.
-            io_.direction(PIN_DC, false);
-            io_.direction(PIN_RST, false);
+            io_->direction(PIN_DC, false);
+            io_->direction(PIN_RST, false);
             std::cerr << "clean-up: E18 and 3V3 rail off, debug lines released.\n";
         } catch (const std::exception& e) {
             std::cerr << "clean-up failed: " << e.what() << "\n";
         }
     }
-    Lines& io() { return io_; }
+    Lines& io() { return *io_; }
 
 private:
-    Lines io_;
+    bool board_ = false;
+    std::optional<boardmode::OutputLine> e18_;   // destroyed last
+    std::optional<boardmode::Unbound> oled_;
+    std::optional<Lines> io_;                    // destroyed first
 };
 
 // --- commands ------------------------------------------------------------------------
