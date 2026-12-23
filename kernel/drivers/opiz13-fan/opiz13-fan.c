@@ -5,17 +5,19 @@
  * Each fan is a 2-pin 5 V fan on a low-side AP2302B MOSFET. Each fan node in
  * the device tree picks one of two ways to drive the gate:
  *
- *   pwms = <...>   hardware PWM (opiz13-pwm, the H616 PWM block), 25 kHz:
- *                  above hearing. The boards are bodged so the gates hang on
- *                  PH0 (pwm3) and PH1 (pwm4), the debug header's UART0 pins
- *                  (bringup/BODGES.md).
+ *   pwms = <...>   hardware PWM (opiz13-pwm, the H616 PWM block) at the
+ *                  period in the pwms cell. The boards are bodged so the gates
+ *                  hang on PH0 (pwm3) and PH1 (pwm4), the debug header's UART0
+ *                  pins (bringup/BODGES.md step 9). The overlay runs them at
+ *                  5 Hz: these 2-pin fans stall at kHz rates, since chopping
+ *                  their supply fast keeps restarting their own driver chip.
  *   gpios = <...>  software PWM on a plain GPIO, as the board was built:
  *                  FAN1 = PC5 (header 13), FAN2 = PC11 (header 12), neither
  *                  with a PWM function. An hrtimer flips the GPIO at the end
  *                  of every on and off phase (the pattern of the kernel's
  *                  pwm-gpio driver); 50 Hz by default, about 100 timer
  *                  interrupts a second per fan. The motor buzzes at that rate,
- *                  which is why the hardware way exists.
+ *                  which is why the boards moved to the hardware way.
  *
  * Every second a work item reads a thermal zone (cpu-thermal by default) and
  * sets each fan's duty from its curve:
@@ -80,7 +82,7 @@
 #define FREQ_MIN		5	/* pwmN_freq limits, Hz: periods of 200 ms to 2 ms */
 #define FREQ_MAX		500
 #define FREQ_HW_MAX		100000	/* hardware PWM: still 240 duty steps at 24 MHz */
-#define DEFAULT_HW_PERIOD_NS	40000	/* 25 kHz, if the pwms cell gives none */
+#define DEFAULT_HW_PERIOD_NS	200000000	/* 5 Hz, if the pwms cell gives none */
 #define KICK_TIME		HZ	/* full speed for 1 s when starting */
 #define UPDATE_INTERVAL		HZ
 

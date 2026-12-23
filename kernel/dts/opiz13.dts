@@ -18,8 +18,9 @@
  *   LED per place (reg = place from the first LED, R G B in multi_intensity), named
  *   opiz13:rgb:<what>. 16-bit G, R, B on the wire; opiz13,max-level caps
  *   the brightest step (0-0xffff, also live in sysfs as max_level).
- * - Fans on opiz13-fan, hardware PWM at 25 kHz from opiz13-pwm (the H616 PWM
- *   block): FAN1 = PH0 (pwm3), FAN2 = PH1 (pwm4), the Pi's debug-header UART0
+ * - Fans on opiz13-fan, hardware PWM at 5 Hz from opiz13-pwm (the H616 PWM
+ *   block; these 2-pin fans stall at kHz rates, BODGES step 9 has the table):
+ *   FAN1 = PH0 (pwm3), FAN2 = PH1 (pwm4), the Pi's debug-header UART0
  *   pins, wired to the fan MOSFET gates (BODGES step 9; the board's PC5/PC11
  *   traces are cut). So UART0 is off here: no serial console, and
  *   /boot/armbianEnv.txt needs console=display. Each fan has a speed curve
@@ -74,7 +75,7 @@
 				 */
 				fan@0 {					/* FAN1: PH0, Q6, CN12, LED3 */
 					reg = <0>;
-					pwms = <&opiz13_pwm 3 40000 0>;		/* pwm3, 25 kHz */
+					pwms = <&opiz13_pwm 3 200000000 0>;	/* pwm3, 5 Hz */
 					/*
 					 * The CPU idles at 55-60 C on its small heatsink: quiet
 					 * there, then off -> 90 (a speed a 2-pin fan keeps
@@ -86,7 +87,7 @@
 
 				fan@1 {					/* FAN2: PH1, Q4, CN13, LED4 */
 					reg = <1>;
-					pwms = <&opiz13_pwm 4 40000 0>;		/* pwm4, 25 kHz */
+					pwms = <&opiz13_pwm 4 200000000 0>;	/* pwm4, 5 Hz */
 					/* Joins under real load, as a booster. */
 					opiz13,curve = <67000 0>, <68000 90>, <74000 170>,
 						       <80000 255>;

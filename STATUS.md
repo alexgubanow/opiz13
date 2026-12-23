@@ -53,12 +53,12 @@ then the plan doc and the READMEs it points to. Last updated 2026-12-12.
 | Part | Where | State |
 | --- | --- | --- |
 | OLED driver `opiz13-oled` (DRM, SH1106, console) | `kernel/drivers/opiz13-oled` | works; live `panel_clock` / `panel_precharge` in sysfs |
-| Fan driver `opiz13-fan` (hardware or soft PWM, curves, hwmon) | `kernel/drivers/opiz13-fan` | works on soft PWM; hardware PWM mode (`pwms`) written, not yet built or tried; curves to retune at 25 kHz |
-| H616 PWM driver `opiz13-pwm` (fans at 25 kHz on PH0/PH1, bodge 9) | `kernel/drivers/opiz13-pwm` | written against the H616 register map, not yet built or tried |
+| Fan driver `opiz13-fan` (hardware or soft PWM, curves, hwmon) | `kernel/drivers/opiz13-fan` | works; on board 1 in hardware mode at 5 Hz (2-pin fans stall at kHz rates, BODGES step 9) |
+| H616 PWM driver `opiz13-pwm` (fans on PH0/PH1, bodge 9) | `kernel/drivers/opiz13-pwm` | works on board 1 (tried from 5 Hz into the kHz range; fans kept at 5 Hz) |
 | Tone driver `opiz13-tone` (buzzers as EV_SND beepers) | `kernel/drivers/opiz13-tone` | works |
-| 595 driver `opiz13-595` (gpiochip, gate/latch, rail hold) | `kernel/drivers/opiz13-595` | written, not yet built or tried on the board |
-| LED driver `leds-opiz13` (WS2816B chain as LEDs with multicolor-style colour files) | `kernel/drivers/opiz13-595` | written, not yet built or tried on the board (first build hit the missing multicolor class; moved to the plain LED class) |
-| Board overlay (rail, OLED, fans, buzzers, 595 + LEDs, PWM block, UART0 off) | `kernel/dts/opiz13.dts` | works; the PWM node, fans on `pwms` and UART0 off not yet tried; needs `console=display` |
+| 595 driver `opiz13-595` (gpiochip, gate/latch, rail hold) | `kernel/drivers/opiz13-595` | works |
+| LED driver `leds-opiz13` (WS2816B chain as LEDs with multicolor-style colour files) | `kernel/drivers/opiz13-595` | works: all ten LEDs on one board; on the other the chain stops at E18 (hardware: E18 replaced, ETH LED or its DO/BO joints next) |
+| Board overlay (rail, OLED, fans, buzzers, 595 + LEDs, PWM block, UART0 off) | `kernel/dts/opiz13.dts` | works on board 1; needs `console=display`; 5 Hz fan default not yet booted (was set live) |
 | Dashboard `opiz13d` (ENV/SYS/NET, 5 Hz, pages every 8 s) | `daemon/` | works; sensor power now via the `opiz13-595` lines, not yet tried on the board |
 | Dashboard modes: service (`opiz13d.service`) or console (tty1 login screen, `opiz13-console.conf`) | `daemon/` | works; the two now conflict in systemd (only one runs), not yet confirmed on the board; fix for stale pixels on the right edge not yet confirmed |
 | Fan curve editor `opiz13-fancurve` | `daemon/tools/fancurve.cpp` | works; clone/shift and frequency keys not yet confirmed |

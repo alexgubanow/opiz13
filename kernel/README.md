@@ -6,7 +6,7 @@ Our drivers and the device tree overlays that bind them. Drivers are GPL-2.0-onl
 | Path | What it is |
 | --- | --- |
 | `drivers/opiz13-oled/` | DRM driver for the 1.3" SH1106 OLED on SPI1 CS1: `/dev/dri/card*`, `/dev/fb0`, contrast in `/sys/class/backlight` |
-| `drivers/opiz13-fan/` | The two fans: hardware PWM (25 kHz, through `opiz13-pwm`) or software PWM, a speed curve per fan over the CPU temperature, hwmon interface |
+| `drivers/opiz13-fan/` | The two fans: hardware PWM (through `opiz13-pwm`, 5 Hz on the board) or software PWM, a speed curve per fan over the CPU temperature, hwmon interface |
 | `drivers/opiz13-tone/` | The two buzzers as standard beepers (input devices with EV_SND): tones, the console bell; `opiz13-chime` plays tunes on them |
 | `drivers/opiz13-pwm/` | The H616 PWM block as a standard PWM chip (`/sys/class/pwm`); drives the fans on PH0/PH1 (bodge 9) |
 | `drivers/opiz13-595/` | Two modules. `opiz13-595`: the 74AHCT595 on SPI1 CS0 as gpiochip `opiz13-595` (module power switches). `leds-opiz13`: the WS2816B status LEDs behind its Q7S as LEDs in `/sys/class/leds`, with multicolor-style colour files |
@@ -131,10 +131,13 @@ panel. A new value lasts until the next enable or reboot; to keep one, put it in
 ## opiz13-fan
 
 Each fan node picks how its MOSFET gate is driven. `pwms`: hardware PWM from
-`opiz13-pwm` at 25 kHz, above hearing; that's the board overlay since bodge 9 moved the
-gates onto PH0/PH1. `gpios`: software PWM, an hrtimer flipping a plain GPIO at 50 Hz
+`opiz13-pwm`; that's the board overlay since bodge 9 moved the gates onto PH0/PH1, at
+5 Hz: these 2-pin fans stall at kHz rates (their own driver chip restarts every time the
+supply is chopped), so slow PWM it is, as motherboards do for fans without a PWM wire.
+BODGES step 9 has what was tried and what silent fast PWM would need (4-pin fans or an
+LC filter). `gpios`: software PWM, an hrtimer flipping a plain GPIO at 50 Hz
 (`opiz13,pwm-period-us`), as the board was built on PC5/PC11; the 2-pin motors buzz at
-that rate, which is why bodge 9 exists. Speed is 0–255 either way. Every second it reads the `cpu-thermal` zone and sets
+that rate, which is why bodge 9 exists. `pwmN_freq` changes the rate live on either. Speed is 0–255 either way. Every second it reads the `cpu-thermal` zone and sets
 each fan from its own curve, interpolating between points; on the way down it lags by
 3 °C so a fan doesn't hunt around a point. A fan starting from standstill gets one
 second at full speed first.
@@ -171,11 +174,9 @@ echo 52000 | sudo tee pwm1_auto_point3_temp     # move a curve point, live
 
 Checks: both fans still at idle (below 59 °C); under load (`yes > /dev/null &` four times)
 fan 1 starts with a 1 s burst, then settles at its curve speed and rises with the
-temperature, fan 2 joins above 67 °C; the fan LEDs dim with the speed; no buzz at any
-speed. While U-Boot runs, FAN1 flutters with its console output on PH0 and FAN2 runs
+temperature, fan 2 joins above 67 °C; the fan LEDs dim with the speed; no 50 Hz buzz. While U-Boot runs, FAN1 flutters with its console output on PH0 and FAN2 runs
 full (PH1 pulled up); both settle once the drivers load. `dmesg` shows `fan N: hardware
-PWM at 25000 Hz`. The curves were tuned at 50 Hz: retune the low points (the 90 where
-a fan starts) once the fans run at 25 kHz.
+PWM at 5 Hz`. A `hz=` saved in `/etc/opiz13/fan-curves.conf` overrides that at boot.
 
 ## opiz13-pwm
 
@@ -183,8 +184,8 @@ The H616 has a 6-channel PWM block at `0x0300a000` that mainline 6.18 neither de
 nor drives (`pwm-sun4i` is for the older Allwinner block; a mainline driver is in review).
 `opiz13-pwm` is ours: a standard PWM chip, channels in pairs (0/1, 2/3, 4/5) sharing a
 clock. Every pair runs from the 24 MHz oscillator undivided, and each channel picks its
-own prescaler K so the period fits the 16-bit counter: 25 kHz is K = 1, 960 cycles,
-so duty has 960 steps. Range about 1.4 Hz to 12 MHz.
+own prescaler K so the period fits the 16-bit counter: 25 kHz is K = 1, 960 cycles;
+the fans' 5 Hz is K = 74, 64,864 cycles. Range about 1.4 Hz to 12 MHz.
 
 On the Orange Pi Zero 2 only two of its pins reach a header without taking UART5 from
 the E18: PH0 (pwm3) and PH1 (pwm4) on the debug header, normally UART0. Bodge 9 wires

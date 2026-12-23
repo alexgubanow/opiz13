@@ -218,8 +218,35 @@ made PWM in software at 50 Hz. Every cycle switches the 2-pin fan hard on and of
 the motor buzzes at that rate: a recording of board 1 shows the motor noise pulsing at
 exactly 50.00 Hz and its harmonics. On the Orange Pi Zero 2 the only H616 PWM pins
 that leave the board apart from UART5's (the E18 link) are **PH0 (pwm3) and PH1
-(pwm4)**, UART0 on the 3-pin debug header. They run the fans at 25 kHz, above hearing,
-and the price is the serial console.
+(pwm4)**, UART0 on the 3-pin debug header. The price is the serial console.
+
+What it ended up as, on board 1: **hardware PWM at 5 Hz.** The plan was 25 kHz,
+above hearing, but these 2-pin fans don't take fast PWM:
+
+| PWM | Result on board 1 |
+| --- | --- |
+| 50 Hz (software, before this step) | runs at every curve speed, buzzes at 50 Hz |
+| above about 1 kHz | stalls at the curve's low speeds |
+| above about 5 kHz | runs at 100 %, stalls already at 95 % |
+| **5 Hz (hardware, the overlay default)** | runs, quiet enough; the one kept |
+
+A 2-pin fan has its own driver chip inside, powered through the same two wires.
+Chopping that supply faster than the chip can ride through restarts it every cycle,
+so the rotor never gets going; that's why 25 kHz (the figure for 4-pin fans, which
+have a separate PWM wire) fails here. Slow PWM is what motherboards do with fans that
+have no PWM wire, and at 5 Hz the motor coasts through each off phase instead of
+buzzing. The hardware block still helps over the old software PWM: exact timing, no
+timer interrupts, and any frequency from 5 Hz to 100 kHz live in `pwmN_freq`.
+
+Silent at fast PWM needs one of these, not fitted (worth it on a face board rev 2):
+- **4-pin PWM fans** (5 V, e.g. 40 mm): fan power straight on 5 V and GND, its PWM
+  wire on CN pin 2 (the MOSFET drain, used as an open-drain output), the overlay's
+  `pwms` flag cell set to 1 (inverted), 25 kHz.
+- **An LC filter per fan** (a step-down converter with the DS32W): a power inductor
+  (47–470 µH, ≥ 0.5 A; a ferrite bead is no use) in series in the black wire, 47–100 µF
+  across the fan on the fan side; with 47 µH run at 100 kHz.
+- **Not a bare capacitor across the fan:** it charges to 5 V at any duty (no speed
+  control) and hits the MOSFET with a current surge every cycle.
 
 1. On the **face board's bottom side** (the side with Q4/Q6/R6/R8), cut each fan net
    between the via its trace comes down through and the MOSFET gate, so the
@@ -247,10 +274,13 @@ and the price is the serial console.
 
 Check: the box boots (FAN1 flutters and FAN2 runs full while U-Boot runs, then both
 drop to their curves). `sudo dmesg | grep -i 'opiz13.*fan'` shows `hardware PWM at
-25000 Hz` for both fans. `echo 0 | sudo tee /sys/class/hwmon/hwmon*/pwm1_enable` runs
-FAN1 at full speed, `echo 2 | ...` back to its curve; the 50 Hz buzz is gone at every
-speed. If the box hangs at boot with R8 removed: a 10k from Q4's gate to the Pi's 3.3 V
-(header pin 1) holds RX high instead.
+5 Hz` for both fans. `echo 0 | sudo tee /sys/class/hwmon/hwmon*/pwm1_enable` runs
+FAN1 at full speed, `echo 2 | ...` back to its curve; the 50 Hz buzz is gone. If the
+box hangs at boot with R8 removed: a 10k from Q4's gate to the Pi's 3.3 V (header pin
+1) holds RX high instead.
+
+If `/etc/opiz13/fan-curves.conf` (saved by `opiz13-fancurve`) has `hz=` on a fan line,
+that frequency replaces the overlay's at every boot: remove it, or save again at 5 Hz.
 
 `opiz13-bench fan 1` / `fan 2` drive the old pins (PC5, PC11) and do nothing after this
 step.

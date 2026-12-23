@@ -6,8 +6,9 @@
  * one), so the fans' hardware PWM needs its own. On the Orange Pi Zero 2 the
  * only PWM pins that reach a header are PH0 (pwm3) and PH1 (pwm4), on the
  * 3-pin debug header where UART0 normally lives; the face board's fans are
- * wired there (bringup/BODGES.md), so this driver lets them run at 25 kHz,
- * above hearing, instead of opiz13-fan's 50 Hz software PWM.
+ * wired there (bringup/BODGES.md step 9), so this driver drives them with
+ * exact hardware timing instead of opiz13-fan's software PWM. They run at
+ * 5 Hz: these 2-pin fans stall at kHz rates (the step has the details).
  *
  * The block, at 0x0300a000 (H616 user manual, PWM chapter):
  *
@@ -26,7 +27,8 @@
  * in the device tree) with DIV_M = 0, so channels in a pair never disturb
  * each other, and each channel picks its own K so the period fits 16 bits:
  *
- *   cycles = period * 24 MHz / K, K = 1..256      (25 kHz: K = 1, 960 cycles)
+ *   cycles = period * 24 MHz / K, K = 1..256
+ *   (25 kHz: K = 1, 960 cycles; the fans' 5 Hz: K = 74, 64864 cycles)
  *
  * That covers about 1.4 Hz to 12 MHz, with duty steps of one cycle. Periods
  * are rounded down and duty cycles too, as the PWM API asks.
