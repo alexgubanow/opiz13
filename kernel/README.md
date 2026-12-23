@@ -6,10 +6,11 @@ Our drivers and the device tree overlays that bind them. Drivers are GPL-2.0-onl
 | Path | What it is |
 | --- | --- |
 | `drivers/opiz13-oled/` | DRM driver for the 1.3" SH1106 OLED on SPI1 CS1: `/dev/dri/card*`, `/dev/fb0`, contrast in `/sys/class/backlight` |
-| `drivers/opiz13-fan/` | The two fans: software PWM, a speed curve per fan over the CPU temperature, hwmon interface |
+| `drivers/opiz13-fan/` | The two fans: hardware PWM (25 kHz, through `opiz13-pwm`) or software PWM, a speed curve per fan over the CPU temperature, hwmon interface |
 | `drivers/opiz13-tone/` | The two buzzers as standard beepers (input devices with EV_SND): tones, the console bell; `opiz13-chime` plays tunes on them |
+| `drivers/opiz13-pwm/` | The H616 PWM block as a standard PWM chip (`/sys/class/pwm`); drives the fans on PH0/PH1 (bodge 9) |
 | `drivers/opiz13-595/` | Two modules. `opiz13-595`: the 74AHCT595 on SPI1 CS0 as gpiochip `opiz13-595` (module power switches). `leds-opiz13`: the WS2816B status LEDs behind its Q7S as LEDs in `/sys/class/leds`, with multicolor-style colour files |
-| `dts/opiz13.dts` | The board overlay: 3V3 rail as a regulator, SPI1 with the 595 + LED chain on CS0 and the OLED on CS1, the fans and their curves, the buzzers |
+| `dts/opiz13.dts` | The board overlay: 3V3 rail as a regulator, SPI1 with the 595 + LED chain on CS0 and the OLED on CS1, the PWM block, the fans and their curves, the buzzers; UART0 off |
 
 More drivers follow (`opiz13-pwr` next), and the overlay grows with them.
 
@@ -19,25 +20,27 @@ Two sets of overlays exist, and they don't mix:
 
 | Overlay | Set | Does |
 | --- | --- | --- |
-| `kernel/dts/opiz13.dts` | **board** | 3V3 rail, SPI1 (595 + LEDs on CS0, OLED on CS1), fans, buzzers: binds all our drivers |
+| `kernel/dts/opiz13.dts` | **board** | 3V3 rail, SPI1 (595 + LEDs on CS0, OLED on CS1), PWM block, fans, buzzers: binds all our drivers; turns UART0 off (its pins drive the fans) |
 | `bringup/overlays/opiz13-bench-i2c3.dts` | both | I2C3 for the BMP280 and CCS811; still needed with the board overlay, until I2C3 moves into it |
 | `bringup/overlays/opiz13-bench-uart5.dts` | both | UART5: the E18 and the CN8 debug console |
 | `bringup/overlays/opiz13-bench-spi1.dts` | **bench** only | SPI1 as two spidevs for `opiz13-bench`; claims the same bus as `opiz13.dts`: never load both |
 
 `/boot/armbianEnv.txt`, line `user_overlays=`, lists what is loaded; on a box running our
-drivers it should read `opiz13 opiz13-bench-i2c3 opiz13-bench-uart5` (any order).
+drivers it should read `opiz13 opiz13-bench-i2c3 opiz13-bench-uart5` (any order). Because the
+fans use UART0's pins, the same file needs `console=display` (not `serial` or `both`):
+the kernel must not put its console on ttyS0.
 
 Everything, from a fresh checkout:
 
 ```sh
 sudo apt install linux-headers-current-sunxi64 build-essential
-for d in opiz13-oled opiz13-fan opiz13-tone opiz13-595; do
+for d in opiz13-oled opiz13-pwm opiz13-fan opiz13-tone opiz13-595; do
     make -C ~/opiz13/kernel/drivers/$d && make -C ~/opiz13/kernel/drivers/$d install
 done
 sudo armbian-add-overlay ~/opiz13/kernel/dts/opiz13.dts
 sudo armbian-add-overlay ~/opiz13/bringup/overlays/opiz13-bench-i2c3.dts
 sudo armbian-add-overlay ~/opiz13/bringup/overlays/opiz13-bench-uart5.dts
-sudo nano /boot/armbianEnv.txt       # check user_overlays=: no opiz13-bench-spi1
+sudo nano /boot/armbianEnv.txt       # user_overlays=: no opiz13-bench-spi1; console=display
 sudo reboot
 ```
 
@@ -60,7 +63,7 @@ example, needed all three).
 Checks that the drivers are bound:
 
 ```sh
-lsmod | grep opiz13                               # opiz13_oled, _fan, _tone, _595, leds_opiz13
+lsmod | grep opiz13                               # opiz13_oled, _pwm, _fan, _tone, _595, leds_opiz13
 ls /sys/class/leds/ | grep opiz13                  # ten opiz13:rgb:* LEDs
 gpioinfo | grep -A8 opiz13-595                     # the 595's eight lines
 sudo dmesg | grep -iE 'opiz13|leds-opiz13'         # probe messages and errors
@@ -127,8 +130,11 @@ panel. A new value lasts until the next enable or reboot; to keep one, put it in
 
 ## opiz13-fan
 
-Neither fan pin can do PWM, so the driver makes it in software: an hrtimer flips each
-fan's GPIO, 50 Hz, speed 0–255. Every second it reads the `cpu-thermal` zone and sets
+Each fan node picks how its MOSFET gate is driven. `pwms`: hardware PWM from
+`opiz13-pwm` at 25 kHz, above hearing; that's the board overlay since bodge 9 moved the
+gates onto PH0/PH1. `gpios`: software PWM, an hrtimer flipping a plain GPIO at 50 Hz
+(`opiz13,pwm-period-us`), as the board was built on PC5/PC11; the 2-pin motors buzz at
+that rate, which is why bodge 9 exists. Speed is 0–255 either way. Every second it reads the `cpu-thermal` zone and sets
 each fan from its own curve, interpolating between points; on the way down it lags by
 3 °C so a fan doesn't hunt around a point. A fan starting from standstill gets one
 second at full speed first.
@@ -165,8 +171,29 @@ echo 52000 | sudo tee pwm1_auto_point3_temp     # move a curve point, live
 
 Checks: both fans still at idle (below 59 °C); under load (`yes > /dev/null &` four times)
 fan 1 starts with a 1 s burst, then settles at its curve speed and rises with the
-temperature, fan 2 joins above 67 °C; the fan LEDs dim with the speed. Fan 1 still
-blips for 1–2 s while U-Boot starts, before Linux.
+temperature, fan 2 joins above 67 °C; the fan LEDs dim with the speed; no buzz at any
+speed. While U-Boot runs, FAN1 flutters with its console output on PH0 and FAN2 runs
+full (PH1 pulled up); both settle once the drivers load. `dmesg` shows `fan N: hardware
+PWM at 25000 Hz`. The curves were tuned at 50 Hz: retune the low points (the 90 where
+a fan starts) once the fans run at 25 kHz.
+
+## opiz13-pwm
+
+The H616 has a 6-channel PWM block at `0x0300a000` that mainline 6.18 neither describes
+nor drives (`pwm-sun4i` is for the older Allwinner block; a mainline driver is in review).
+`opiz13-pwm` is ours: a standard PWM chip, channels in pairs (0/1, 2/3, 4/5) sharing a
+clock. Every pair runs from the 24 MHz oscillator undivided, and each channel picks its
+own prescaler K so the period fits the 16-bit counter: 25 kHz is K = 1, 960 cycles,
+so duty has 960 steps. Range about 1.4 Hz to 12 MHz.
+
+On the Orange Pi Zero 2 only two of its pins reach a header without taking UART5 from
+the E18: PH0 (pwm3) and PH1 (pwm4) on the debug header, normally UART0. Bodge 9 wires
+the fans there, and the overlay turns UART0 off and muxes the pins to PWM.
+
+```sh
+cat /sys/class/pwm/pwmchip*/npwm                # 6
+cat /sys/kernel/debug/pwm                       # fans on pwm-3 and pwm-4: period, duty
+```
 
 ## opiz13-tone
 

@@ -486,9 +486,13 @@ void clone_curve(Ui& ui) {
     ui.msg = b;
 }
 
-// Steps the selected fan's PWM frequency through common values.
+// Steps the selected fan's PWM frequency through common values. The driver takes
+// 5-500 Hz on a software-PWM fan and up to 100 kHz on a hardware one; it refuses
+// the rest.
 void step_freq(Ui& ui, int dir) {
-    static constexpr int STEPS[] = {5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 100, 150, 200, 300, 500};
+    static constexpr int STEPS[] = {5,    10,   15,    20,    25,    30,    40,    50,    60,
+                                    75,   100,  150,   200,   300,   500,   1000,  2000,  5000,
+                                    10000, 20000, 25000, 30000, 40000, 50000, 100000};
     Fan& f = ui.fans[ui.fan];
     if (!f.hz) {
         ui.msg = "driver has no pwm_freq (update opiz13-fan)";
@@ -503,7 +507,8 @@ void step_freq(Ui& ui, int dir) {
             if (s < f.hz) next = s;
     }
     if (next == f.hz) return;
-    if (!write_long(ui.hw / pfile(ui.fan, "_freq"), next)) ui.msg = "write refused";
+    if (!write_long(ui.hw / pfile(ui.fan, "_freq"), next))
+        ui.msg = "write refused (software PWM: 5-500 Hz)";
 }
 
 void cycle_mode(Ui& ui) {

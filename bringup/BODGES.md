@@ -1,7 +1,7 @@
 # OPiZ13 face board: bodge manual
 
 Seven bodges per unit (six on the face board, one on the Orange Pi), then the E18
-firmware flash, done in this order: later steps rely on earlier ones (step 2 needs the
+firmware flash, then the fans onto hardware PWM (step 9), done in this order: later steps rely on earlier ones (step 2 needs the
 595 on 5 V, step 5 taps the same TX point as step 4). After each step, run its check
 with `opiz13-bench` (see [README.md](README.md)) before moving on. Pin numbers are from
 schematic OPIzero2_z_1 rev 1.0 ([`hardware/pcb/schematic_OPIzero2_z_1.pdf`](../hardware/pcb/schematic_OPIzero2_z_1.pdf); pin map in [`hardware/PINOUT.md`](../hardware/PINOUT.md)).
@@ -11,7 +11,8 @@ pins or pads.
 
 **Parts per board:** 1× SN74LVC1G08 (SOT-23-5), 2× 100 nF (one can be C13, removed in step 1), 1× 10k, 2× 24k (Orange Pi,
 step 7), 1× push button with a 2-pin plug for the RST connector, thin wire (30 AWG),
-Kapton tape, glue for the dead-bugged gate. Step 8 needs three temporary wires.
+Kapton tape, glue for the dead-bugged gate, 2× DS32W Schottky (step 9). Step 8 needs
+three temporary wires; step 9 two permanent ones.
 Spares: SN74LVC1G240 for U3/U4/U5.
 
 ## Pinouts you will need
@@ -210,16 +211,60 @@ E18 through the wires (LED5 glows), so keep the wires on only as long as needed.
 7. Power off and remove the three wires; none may stay, since the OLED uses those nets.
    Start the login screen again: `sudo systemctl start getty@tty1`.
 
+## 9. Fans onto hardware PWM (the Pi's UART0 pins)
+
+Why: the fan gates sit on PC5 and PC11, which have no PWM function, so `opiz13-fan`
+made PWM in software at 50 Hz. Every cycle switches the 2-pin fan hard on and off, and
+the motor buzzes at that rate: a recording of board 1 shows the motor noise pulsing at
+exactly 50.00 Hz and its harmonics. On the Orange Pi Zero 2 the only H616 PWM pins
+that leave the board apart from UART5's (the E18 link) are **PH0 (pwm3) and PH1
+(pwm4)**, UART0 on the 3-pin debug header. They run the fans at 25 kHz, above hearing,
+and the price is the serial console.
+
+1. On the **face board's bottom side** (the side with Q4/Q6/R6/R8), cut each fan net
+   between the via its trace comes down through and the MOSFET gate, so the
+   pull-down stays on the gate side:
+   - **FAN1:** the short diagonal trace from the via next to Q6 to Q6 pin 1 (gate).
+     About 3.6 mm long with about 1.2 mm to the nearest other copper.
+   - **FAN2:** the straight trace from the via next to Q4 to Q4 pin 1 (gate), before
+     R8's trace joins it. About 3.5 mm long, about 1.1 mm clearance.
+   The top-layer runs of the two nets are only 0.5 mm apart: don't cut there.
+   Header pins 12 (PC11) and 13 (PC5) are now spare; they keep a stub of trace.
+2. **Remove R8** (FAN2's 10k gate pull-down), or cut its short trace to Q4's gate.
+   PH1 is UART0's RX: R8 would hold it low, U-Boot reads that as a key press, stops
+   autoboot and the box never comes up. Without R8, U-Boot's internal pull-up holds RX
+   (and so FAN2's gate) high: FAN2 runs at full speed until `opiz13-pwm` takes the
+   pin, which is the safe way round for a fan. R6 on FAN1 stays: PH0 is TX, driven.
+3. Wire the Pi's debug header to the gate side of the cuts (30 AWG):
+   - **TX (PH0) → Q6 pin 1** (or R6's FAN1 pad): FAN1.
+   - **RX (PH1) → Q4 pin 1**: FAN2.
+4. A **DS32W** (Schottky, 20 V, 3 A, SOD-123FL) across each fan connector as the
+   flyback diode the board lacks: cathode (band) to **pin 1 (5 V)**, anode to **pin 2
+   (drain)**, on CN12 and on CN13. Reversed, it shorts 5 V whenever the MOSFET is on.
+5. On the Orange Pi, in `/boot/armbianEnv.txt`: `console=display` (the kernel must not
+   use ttyS0), then the board overlay, which turns UART0 off and the PWM on
+   (`kernel/README.md`).
+
+Check: the box boots (FAN1 flutters and FAN2 runs full while U-Boot runs, then both
+drop to their curves). `sudo dmesg | grep -i 'opiz13.*fan'` shows `hardware PWM at
+25000 Hz` for both fans. `echo 0 | sudo tee /sys/class/hwmon/hwmon*/pwm1_enable` runs
+FAN1 at full speed, `echo 2 | ...` back to its curve; the 50 Hz buzz is gone at every
+speed. If the box hangs at boot with R8 removed: a 10k from Q4's gate to the Pi's 3.3 V
+(header pin 1) holds RX high instead.
+
+`opiz13-bench fan 1` / `fan 2` drive the old pins (PC5, PC11) and do nothing after this
+step.
+
 ## Final inspection
 
 - LED12 (CCS811 power) dark while the CCS811 answers: reflow R25. Board 1 had a cold
   joint there. Measure each node to GND to find an open: all at 3.3 V = open to GND;
   R25 input at 0 V = open before R25.
 - Run the full set once more: `modules`, `leds walk`, `gate`, `oled`, `button`,
-  `buzz 1`, `buzz 2`, `fan 1`, `fan 2`, `sensors`, `e18 ping`.
+  `buzz 1`, `buzz 2`, `sensors`, `e18 ping`; the fans by step 9's check.
 
-**Not worth bodging:** hardware PWM for the buzzers or fans (the only PWM-capable header
-pins are UART5's), and wiring out the unused 595 outputs Q0, Q5–Q7 (optional, four more
-outputs for the gpiochip lab).
+**Not worth bodging:** hardware PWM for the buzzers (no PWM pins left once the fans have
+UART0's), and wiring out the unused 595 outputs Q0, Q5–Q7 (optional, four more outputs
+for the gpiochip lab).
 
 Progress per board is tracked in the plan doc, not here.

@@ -18,8 +18,12 @@
  *   LED per place (reg = place from the first LED, R G B in multi_intensity), named
  *   opiz13:rgb:<what>. 16-bit G, R, B on the wire; opiz13,max-level caps
  *   the brightest step (0-0xffff, also live in sysfs as max_level).
- * - Fans on opiz13-fan: FAN1 = PC5 (header 13), FAN2 = PC11 (header 12), software
- *   PWM at 50 Hz, each with a speed curve over the CPU temperature (cpu-thermal),
+ * - Fans on opiz13-fan, hardware PWM at 25 kHz from opiz13-pwm (the H616 PWM
+ *   block): FAN1 = PH0 (pwm3), FAN2 = PH1 (pwm4), the Pi's debug-header UART0
+ *   pins, wired to the fan MOSFET gates (BODGES step 9; the board's PC5/PC11
+ *   traces are cut). So UART0 is off here: no serial console, and
+ *   /boot/armbianEnv.txt needs console=display. Each fan has a speed curve
+ *   over the CPU temperature (cpu-thermal),
  *   3 C hysteresis on the way down. Curves: <millidegrees C, speed 0-255> pairs,
  *   2 to 5 points; editable live as pwmN_auto_pointM_* in its hwmon device.
  *   The CPU idles at 55-60 C, so both start above that; the kernel's own
@@ -56,7 +60,10 @@
 			fans {
 				compatible = "opiz13,fan";
 				opiz13,thermal-zone = "cpu-thermal";
-				opiz13,pwm-period-us = <20000>;			/* 50 Hz */
+				/*
+				 * A fan on gpios = <...> instead of pwms gets software PWM
+				 * at opiz13,pwm-period-us (default 20000, 50 Hz).
+				 */
 				opiz13,hysteresis-millicelsius = <3000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
@@ -65,9 +72,9 @@
 				 * reg is the hwmon number (fan@0 = pwm1): node order is not
 				 * kept, U-Boot reverses it when it applies the overlay.
 				 */
-				fan@0 {					/* FAN1: header 13, Q6, CN12, LED3 */
+				fan@0 {					/* FAN1: PH0, Q6, CN12, LED3 */
 					reg = <0>;
-					gpios = <&pio 2 5 0>;			/* PC5 */
+					pwms = <&opiz13_pwm 3 40000 0>;		/* pwm3, 25 kHz */
 					/*
 					 * The CPU idles at 55-60 C on its small heatsink: quiet
 					 * there, then off -> 90 (a speed a 2-pin fan keeps
@@ -77,9 +84,9 @@
 						       <70000 200>, <75000 255>;
 				};
 
-				fan@1 {					/* FAN2: header 12, Q4, CN13, LED4 */
+				fan@1 {					/* FAN2: PH1, Q4, CN13, LED4 */
 					reg = <1>;
-					gpios = <&pio 2 11 0>;		/* PC11 */
+					pwms = <&opiz13_pwm 4 40000 0>;		/* pwm4, 25 kHz */
 					/* Joins under real load, as a booster. */
 					opiz13,curve = <67000 0>, <68000 90>, <74000 170>,
 						       <80000 255>;
@@ -115,6 +122,17 @@
 			opiz13_spi1_pins: opiz13-spi1-pins {
 				pins = "PH6", "PH7", "PH9";
 				function = "spi1";
+			};
+
+			/* The fans' PWM outputs, on UART0's pins (mux 4). */
+			opiz13_pwm3_pin: opiz13-pwm3-pin {
+				pins = "PH0";
+				function = "pwm3";
+			};
+
+			opiz13_pwm4_pin: opiz13-pwm4-pin {
+				pins = "PH1";
+				function = "pwm4";
 			};
 		};
 	};
@@ -184,6 +202,35 @@
 				 */
 				opiz13,clock = <0x80>;
 				opiz13,precharge = <0xf1>;
+			};
+		};
+	};
+
+	/* UART0's pins carry the fans' PWM now (BODGES step 9). */
+	fragment@3 {
+		target = <&uart0>;
+		__overlay__ {
+			status = "disabled";
+		};
+	};
+
+	/*
+	 * The H616 PWM block: mainline 6.18 has neither node nor driver for it
+	 * (kernel/drivers/opiz13-pwm). Numbers are the H616 CCU's:
+	 * clock 47 = CLK_BUS_PWM, reset 10 = RST_BUS_PWM.
+	 */
+	fragment@4 {
+		target-path = "/soc";
+		__overlay__ {
+			opiz13_pwm: pwm@300a000 {
+				compatible = "opiz13,h616-pwm";
+				reg = <0x0300a000 0x400>;
+				clocks = <&osc24M>, <&ccu 47>;
+				clock-names = "mod", "bus";
+				resets = <&ccu 10>;
+				#pwm-cells = <3>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&opiz13_pwm3_pin>, <&opiz13_pwm4_pin>;
 			};
 		};
 	};

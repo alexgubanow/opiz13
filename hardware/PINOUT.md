@@ -23,8 +23,8 @@ Linux GPIO line numbers are on the H616 main pin controller (`300b000.pinctrl`, 
 | 9 | – | – | GND | | |
 | 10 | PH3 | 227 | UART5 RX | E18 TX, CN8 | |
 | 11 | PC6 | 70 | LED gate | 595 MR#, 10k to GND on the C13 footprint (bodges 1, 2) | was WS_DI |
-| 12 | PC11 | 75 | FAN2 | AP2302B gate, CN13 | |
-| 13 | PC5 | 69 | FAN1 | AP2302B gate, R6 10k to GND, CN12 | blips on for 1–2 s while U-Boot starts (accepted) |
+| 12 | PC11 | 75 | spare (was FAN2) | trace stub only: cut at Q4 (bodge 9) | free GPIO |
+| 13 | PC5 | 69 | spare (was FAN1) | trace stub only: cut at Q6 (bodge 9) | free GPIO; blips on for 1–2 s while U-Boot starts |
 | 14 | – | – | GND | | |
 | 15 | PC8 | 72 | OLED DC | OLED | E18 debug clock while flashing (bodge 8) |
 | 16 | PC15 | 79 | 595 latch | 74AHCT595 STCP | |
@@ -38,6 +38,16 @@ Linux GPIO line numbers are on the H616 main pin controller (`300b000.pinctrl`, 
 | 24 | PH9 | 233 | SPI1 CS1 | OLED CS | native CS1, not a GPIO chip select |
 | 25 | – | – | GND | | |
 | 26 | PC10 | 74 | BUZZ1 | R35, Q9 S8050 → BUZZER2 SFN-1207PA5.0 (5 V) | passive; net and part numbers cross over (BUZZ1 drives BUZZER2) |
+
+The Orange Pi's 3-pin debug header (UART0) drives the fans since bodge 9:
+
+| Debug pin | H616 | Line | Function | Face board | Notes |
+| --- | --- | --- | --- | --- | --- |
+| TX | PH0 | 224 | pwm3 → FAN1 | Q6 gate (AP2302B), R6 10k to GND, CN12 | U-Boot prints here: FAN1 flutters until the kernel takes the pin |
+| RX | PH1 | 225 | pwm4 → FAN2 | Q4 gate (AP2302B), CN13; R8 removed | U-Boot's pull-up holds it high: FAN2 full speed until opiz13-pwm |
+| GND | – | – | – | | |
+
+UART0 is disabled in the overlay: no serial console (`console=display`).
 
 SPI1 CS0 is not routed to any pin. The 595 + LED chain sits on CS0 and is gated by MR#
 instead, so OLED traffic on CS1 never reaches it.
