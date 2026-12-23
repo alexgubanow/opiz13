@@ -218,12 +218,18 @@
 	 * The H616 PWM block: mainline 6.18 has neither node nor driver for it
 	 * (kernel/drivers/opiz13-pwm). Numbers are the H616 CCU's:
 	 * clock 47 = CLK_BUS_PWM, reset 10 = RST_BUS_PWM.
+	 *
+	 * Armbian's base tree already has a disabled node at this path (plus
+	 * per-channel soc:pwmN@0300a000 nodes for a vendor driver). An overlay
+	 * merges into it and keeps every property it doesn't name, status
+	 * included, so status must be set here.
 	 */
 	fragment@4 {
 		target-path = "/soc";
 		__overlay__ {
 			opiz13_pwm: pwm@300a000 {
 				compatible = "opiz13,h616-pwm";
+				status = "okay";
 				reg = <0x0300a000 0x400>;
 				clocks = <&osc24M>, <&ccu 47>;
 				clock-names = "mod", "bus";
